@@ -1,0 +1,76 @@
+//! Saved device settings, one file per device serial in `$XDG_CONFIG_HOME/idmix/`.
+//!
+//! The iD2 forgets USB-made changes at power-off (it boots its stored standalone state),
+//! so idmix keeps its own copy and offers to restore it on connect.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io;
+use std::path::PathBuf;
+
+use crate::usb::Param;
+
+pub type Snapshot = HashMap<Param, Vec<u8>>;
+
+/// `$XDG_CONFIG_HOME/idmix` (or `~/.config/idmix`).
+pub fn config_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .map(|c| c.join("idmix"))
+}
+
+fn path(serial: &str) -> Option<PathBuf> {
+    // Serials are like "00-00-0000-0000"; keep only safe file-name characters.
+    let name: String = serial.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    Some(config_dir()?.join(format!("{}.state", if name.is_empty() { "unknown" } else { &name })))
+}
+
+/// Text format, one parameter per line: `unit ch cs hexbytes`.
+fn parse(text: &str) -> Snapshot {
+    text.lines()
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            let p = Param::new(f.next()?.parse().ok()?, f.next()?.parse().ok()?, f.next()?.parse().ok()?);
+            let hex = f.next()?;
+            let bytes = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok()).collect::<Option<_>>()?;
+            Some((p, bytes))
+        })
+        .collect()
+}
+
+fn format(s: &Snapshot) -> String {
+    let mut lines: Vec<String> = s
+        .iter()
+        .map(|(p, b)| format!("{} {} {} {}", p.unit, p.ch, p.cs, b.iter().map(|x| format!("{x:02x}")).collect::<String>()))
+        .collect();
+    lines.sort();
+    lines.join("\n") + "\n"
+}
+
+/// None when nothing was saved for this device yet (or the file is unreadable).
+pub fn load(serial: &str) -> Option<Snapshot> {
+    fs::read_to_string(path(serial)?).ok().map(|t| parse(&t))
+}
+
+pub fn save(serial: &str, s: &Snapshot) -> io::Result<()> {
+    let p = path(serial).ok_or_else(|| io::Error::other("no HOME or XDG_CONFIG_HOME"))?;
+    fs::create_dir_all(p.parent().expect("state path has a parent"))?;
+    // Write then rename, so a crash never leaves a half-written file.
+    let tmp = p.with_extension("tmp");
+    fs::write(&tmp, format(s))?;
+    fs::rename(tmp, p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_round_trip() {
+        let s: Snapshot = [(Param::new(5, 10, 1), vec![0x00, 0xfb]), (Param::new(2, 4, 0), vec![0x2b])].into();
+        assert_eq!(parse(&format(&s)), s);
+        // Garbage lines are skipped instead of failing the whole file.
+        assert_eq!(parse("2 4 0 2b\nnonsense\n1 2\n5 1 1 zz\n").len(), 1);
+    }
+}

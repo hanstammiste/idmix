@@ -1,0 +1,169 @@
+/* idmix: International Typographic Style signage on native GTK controls.
+   Ground and text follow the system light/dark setting through libadwaita's variables; the
+   band stays black and the line colours are fixed roles. */
+
+window.idmix {
+  font-family: "Onest", "Nimbus Sans", "Helvetica Neue", Helvetica, "Liberation Sans", sans-serif;
+  font-feature-settings: "tnum";
+}
+
+/* The black signage band. */
+headerbar.band {
+  background: #111111;
+  color: #ffffff;
+  box-shadow: none;
+  min-height: 56px;
+}
+headerbar.band windowcontrols button { color: #ffffff; }
+headerbar.band .logo { font-weight: 700; font-size: 19px; letter-spacing: -0.02em; margin: 0 14px 0 6px; }
+headerbar.band .status { color: alpha(#ffffff, 0.6); font-size: 12px; }
+headerbar.band button.flat { color: #ffffff; }
+
+.tabs button {
+  background: none;
+  box-shadow: none;
+  border-radius: 0;
+  color: alpha(#ffffff, 0.55);
+  font-weight: 500;
+  font-size: 14px;
+  padding: 6px 9px;
+}
+.tabs button:hover { color: #ffffff; }
+.tabs button:checked { color: #ffffff; background: none; }
+.tabs button:focus-visible { outline: 2px solid #e2231a; outline-offset: -2px; }
+.tabs .dot { min-width: 9px; min-height: 9px; border-radius: 999px; background: transparent; }
+.tabs button:checked .dot { background: #e2231a; }
+
+/* Headings carry their own weight; no tracked eyebrow labels. */
+.heading-l { font-weight: 700; font-size: 15px; }
+.hairline { border-top: 1px solid alpha(currentColor, 0.15); }
+
+.hero { font-size: 124px; font-weight: 700; letter-spacing: -0.05em; }
+.hero-unit { font-size: 22px; font-weight: 500; margin-top: 16px; }
+.ticks { font-size: 11px; color: alpha(var(--window-fg-color), 0.55); }
+.small-label { font-size: 12px; font-weight: 700; }
+.dim-label-s { font-size: 11px; color: alpha(var(--window-fg-color), 0.6); }
+
+/* A value changed on the iD2 itself. */
+.lit {
+  background: alpha(#e2231a, 0.14);
+  color: #c4170f;
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+/* Large keys for the frequent toggles; filled red when on. */
+button.key {
+  min-height: 56px;
+  border: 2px solid var(--window-fg-color);
+  border-radius: 6px;
+  background: none;
+  box-shadow: none;
+  font-weight: 700;
+  font-size: 16px;
+  padding: 0 16px;
+}
+button.key:hover { background: alpha(var(--window-fg-color), 0.06); }
+button.key:checked { background: #e2231a; border-color: #e2231a; color: #ffffff; }
+
+/* Switches and sliders in the world's black (white in dark mode) instead of the accent. */
+switch:checked { background: var(--window-fg-color); }
+switch:checked slider { background: var(--window-bg-color); }
+scale highlight { background: var(--window-fg-color); }
+scale slider { background: var(--window-bg-color); border: 2px solid var(--window-fg-color); box-shadow: none; min-width: 20px; min-height: 20px; }
+/* The monitor fader: a console fader cap with a centre line, on a narrow track. */
+scale.fader trough { min-width: 6px; border-radius: 3px; }
+scale.fader highlight { background: var(--window-fg-color); border-radius: 3px; }
+scale.fader slider {
+  transform: none;
+  min-width: 46px;
+  min-height: 26px;
+  margin: 0 -20px;
+  border-radius: 4px;
+  border: 2px solid var(--window-fg-color);
+  background-color: var(--window-bg-color);
+  background-image: linear-gradient(to bottom, transparent 10px, #e2231a 10px, #e2231a 12px, transparent 12px);
+}
+scale.fader mark indicator { min-width: 8px; min-height: 1px; color: alpha(var(--window-fg-color), 0.5); }
+scale.fader mark label { font-size: 11px; color: alpha(var(--window-fg-color), 0.65); }
+
+
+/* Line colours as fixed roles. */
+.swatch { min-width: 18px; min-height: 6px; border-radius: 3px; }
+.line-main { background: #e2231a; }
+.line-a { background: #0a6fd6; }
+.line-b { background: #16a34a; }
+.line-reverb { background: #f59e0b; }
+
+/* Mixer: a tab per mix, then a board of channel strips. */
+.heading-xl { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
+.swatch.swatch-l { min-width: 26px; min-height: 8px; border-radius: 4px; }
+button.railbutton { min-width: 150px; min-height: 56px; border-radius: 8px; border: 2px solid alpha(var(--window-fg-color), 0.25); background: none; box-shadow: none; font-weight: 700; font-size: 15px; padding: 0 16px; }
+button.railbutton:hover { border-color: alpha(var(--window-fg-color), 0.6); }
+button.railbutton:checked { border-color: var(--window-fg-color); background: alpha(var(--window-fg-color), 0.06); }
+.board { border-top: 1px solid alpha(currentColor, 0.15); }
+.strip { padding: 14px 4px 12px; min-width: 64px; border-right: 1px solid alpha(currentColor, 0.12); }
+.strip .name { font-weight: 700; font-size: 13px; }
+.strip .sub { font-size: 11px; color: alpha(var(--window-fg-color), 0.6); }
+.strip .value { font-weight: 700; font-size: 13px; }
+.strip.master { background: #111111; color: #ffffff; border-right: 0; }
+.strip.master .sub { color: alpha(#ffffff, 0.6); }
+.strip.master scale.fader slider { border-color: #ffffff; background-color: #111111; }
+.strip.master scale.fader highlight { background: #ffffff; }
+.ms button { min-width: 28px; min-height: 24px; padding: 0; border: 1.5px solid var(--window-fg-color); border-radius: 4px; background: none; box-shadow: none; font-weight: 700; font-size: 11px; }
+.ms button.mute:checked { background: var(--window-fg-color); color: var(--window-bg-color); }
+.ms button.solo:checked { background: #e2231a; border-color: #e2231a; color: #ffffff; }
+button.chip { font-size: 11px; font-weight: 700; padding: 1px 9px; min-height: 0; border-radius: 999px; border: 1.5px solid alpha(var(--window-fg-color), 0.35); background: none; box-shadow: none; }
+button.chip:checked { background: var(--window-fg-color); border-color: var(--window-fg-color); color: var(--window-bg-color); }
+scale.fader.small slider { min-width: 34px; min-height: 20px; margin: 0 -14px; background-image: linear-gradient(to bottom, transparent 7px, #e2231a 7px, #e2231a 9px, transparent 9px); }
+.board-main scale.fader highlight { background: #e2231a; }
+.board-a scale.fader highlight { background: #0a6fd6; }
+.board-b scale.fader highlight { background: #16a34a; }
+.board-reverb scale.fader highlight { background: #f59e0b; }
+
+/* Lists in the signage grammar instead of rounded cards: a strong rule on top, hairlines between
+   rows, flush with the page. */
+list.boxed-list {
+  background: none;
+  border-radius: 0;
+  box-shadow: none;
+  border-top: 2px solid var(--window-fg-color);
+}
+list.boxed-list > row {
+  background: none;
+  border-radius: 0;
+  border-bottom: 1px solid alpha(var(--window-fg-color), 0.12);
+  min-height: 52px;
+}
+list.boxed-list > row:hover { background: alpha(var(--window-fg-color), 0.04); }
+list.boxed-list > row:focus-visible { outline: 2px solid #e2231a; outline-offset: -2px; }
+list.boxed-list row .title { font-weight: 500; }
+list.boxed-list row .subtitle { font-size: 12px; }
+preferencesgroup label.heading { font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
+preferencesgroup label.description { font-size: 12px; }
+
+.value-l { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
+button.key.key-s { min-height: 36px; font-size: 13px; padding: 0 8px; }
+
+/* Mic input channel panels. */
+.channel { padding-top: 4px; }
+button.chip.chip-l { font-size: 13px; padding: 4px 14px; }
+.segment button { font-weight: 700; font-size: 13px; padding: 6px 10px; border-radius: 0; background: none; box-shadow: none; border: 1.5px solid alpha(var(--window-fg-color), 0.35); }
+.segment button:first-child { border-radius: 6px 0 0 6px; }
+.segment button:last-child { border-radius: 0 6px 6px 0; }
+.segment button:checked { background: var(--window-fg-color); color: var(--window-bg-color); border-color: var(--window-fg-color); }
+
+/* The primary action in the world's ink, not the system blue. */
+button.suggested-action { background: var(--window-fg-color); color: var(--window-bg-color); }
+button.suggested-action:hover { background: alpha(var(--window-fg-color), 0.85); }
+
+/* Preamp character colours: HMX gold, LIFT sky blue, GLOW both; ORBIT Punch blue, Smooth orange,
+   Vintage purple. Lit only when on. */
+button.chip.hmx:checked { background: #e8a33d; border-color: #e8a33d; color: #1a1205; }
+button.chip.lift:checked { background: #7cc4f2; border-color: #7cc4f2; color: #04121c; }
+button.chip.glow:checked { background-image: linear-gradient(to right, #e8a33d, #7cc4f2); border-color: #e8a33d; color: #1a1205; }
+.segment button.punch:checked { background: #7cc4f2; border-color: #7cc4f2; color: #04121c; }
+.segment button.smooth:checked { background: #f0943a; border-color: #f0943a; color: #1c0d02; }
+.segment button.vintage:checked { background: #a77be0; border-color: #a77be0; color: #120720; }

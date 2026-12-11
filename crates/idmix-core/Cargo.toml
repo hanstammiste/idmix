@@ -1,0 +1,10 @@
+[package]
+name = "idmix-core"
+description = "Device access for Audient iD MK3 audio interfaces"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nusb = "0.2.9"
+thiserror = "2"

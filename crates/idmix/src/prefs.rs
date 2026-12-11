@@ -1,0 +1,85 @@
+//! App preferences in `~/.config/idmix/prefs` (`key=value` lines).
+
+use std::fs;
+
+use idmix_core::state::config_dir;
+
+/// What to do when the saved settings differ from the iD2's on connect.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SyncPref {
+    Ask,
+    KeepDevice,
+    RestoreSaved,
+}
+
+impl SyncPref {
+    pub const ALL: [(SyncPref, &'static str, &'static str); 3] = [
+        (SyncPref::Ask, "ask", "Ask"),
+        (SyncPref::KeepDevice, "device", "Keep iD2 settings"),
+        (SyncPref::RestoreSaved, "saved", "Restore saved settings"),
+    ];
+
+    fn key(self) -> &'static str {
+        Self::ALL.iter().find(|e| e.0 == self).map_or("ask", |e| e.1)
+    }
+}
+
+fn get(key: &str) -> Option<String> {
+    let text = fs::read_to_string(config_dir()?.join("prefs")).ok()?;
+    text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')).map(|v| v.trim().to_owned())
+}
+
+/// Sets one `key=value` line, keeping the others.
+fn set(key: &str, value: &str) {
+    let Some(dir) = config_dir() else { return };
+    let path = dir.join("prefs");
+    let old = fs::read_to_string(&path).unwrap_or_default();
+    let mut text: String = old
+        .lines()
+        .filter(|l| l.split_once('=').is_none_or(|(k, _)| k != key))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    text += &format!("{key}={value}\n");
+    if let Err(e) = fs::create_dir_all(&dir).and_then(|()| fs::write(&path, text)) {
+        eprintln!("idmix: saving preferences failed: {e}");
+    }
+}
+
+pub fn sync() -> SyncPref {
+    let value = get("sync").unwrap_or_default();
+    SyncPref::ALL.iter().find(|e| e.1 == value).map_or(SyncPref::Ask, |e| e.0)
+}
+
+pub fn set_sync(p: SyncPref) {
+    set("sync", p.key());
+}
+
+/// Seconds the 48V button must be held to switch phantom power on; 0 = a plain click.
+pub fn phantom_hold() -> f64 {
+    get("phantom_hold").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).map_or(2.0, |v| v.clamp(0.0, 10.0))
+}
+
+pub fn set_phantom_hold(secs: f64) {
+    set("phantom_hold", &format!("{secs:.1}"));
+}
+
+/// Meter zones: yellow and red thresholds (dBFS) and the three colours.
+pub fn meter_zones() -> crate::meter::Zones {
+    let num = |k: &str, d: f64| get(k).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).unwrap_or(d);
+    let colour = |k: &str, d: &str| {
+        get(k).and_then(|v| gtk::gdk::RGBA::parse(v.as_str()).ok()).unwrap_or_else(|| gtk::gdk::RGBA::parse(d).expect("valid default colour"))
+    };
+    crate::meter::Zones {
+        yellow: num("meter_yellow", -18.0),
+        red: num("meter_red", -6.0),
+        colours: [colour("meter_green", "#2fb344"), colour("meter_yellow_colour", "#f5c400"), colour("meter_red_colour", "#e2231a")],
+    }
+}
+
+pub fn set_meter_zones(z: &crate::meter::Zones) {
+    set("meter_yellow", &format!("{:.1}", z.yellow));
+    set("meter_red", &format!("{:.1}", z.red));
+    for (k, c) in ["meter_green", "meter_yellow_colour", "meter_red_colour"].iter().zip(z.colours) {
+        set(k, &c.to_str());
+    }
+}

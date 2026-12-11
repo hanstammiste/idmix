@@ -1,0 +1,90 @@
+# Roadmap
+
+## Done
+- Vendor control transport (no kernel module, no audio interruption), change queue, meters.
+- GTK4 panel: monitor, output routing (incl. headphone source), loopback, mic preamps, device info.
+- Read-only by default (`IDMIX_ENABLE_WRITES=1` enables writes).
+- Hardware-verified on an iD2 MK3: reads of all panel controls; writes + restore of
+  meter source, monitor mute, dim amount (dB encoding), headphone routing; mixer coefficient
+  and master readback.
+
+## Next
+1. ~~Mixer page~~ done for Main / Mix A / Mix B: fader, pan, mute, solo (Main), stereo link,
+   pair names, Mix A/B masters; mute/solo/link/names saved per device (`<serial>.mixer`) and
+   adopted on connect where they match the device. Solos are cleared on quit.
+   ~~Reverb~~ done: per-pair reverb sends (post-pan, follow Main) and decay/damping/blend,
+   verified on hardware via meters (send bus level, tail length vs decay).
+   Design pass (later, with the design skills): the rename pencil doesn't need its own spot on
+   every row; meter bars are squeezed narrow.
+   Smartgain overlay: functional now; style it in the design pass.
+2. ~~Sync dialog on connect~~ done: settings saved per serial in `~/.config/idmix/`; on
+   connect a differing state asks Restore / Keep iD2 / Don't sync. Levels and 48V never sync.
+   Mute, solo and channel names join the saved state once the mixer is editable.
+3. **Recall after power-up**: without Audient's software the iD2 boots from its stored
+   standalone state (docs: Hardware Controls → Standalone Mode), so live changes are lost on
+   power-off. idmix restores its saved state on connect through the sync dialog (2).
+   Saving to the device's standalone state (flash, request 5) stays out.
+5. **Verify writes through the app itself** with `IDMIX_ENABLE_WRITES=1` (same encodings as the probe).
+6. ~~Talkback, compressor, Record FX, trim, processing order~~ done (mic inputs 1–2; verified with a mic).
+   ~~Smartgain~~ done and tested in the app (run, "Undo last run", remembered selection, live
+   progress, result message). Undo returns to the gain before the *last* run, not to 0.
+   ~~Input high-pass filter~~ done (fixed 100 Hz as in iD Control; verified by humming via probe).
+7. ~~Input EQ~~ done (`crates/idmix/src/eq.rs`): 4 bands per mic input, saved in `<serial>.eq`
+   (verified after restart), uploaded only while the EQ switch is on (starts off each session;
+   the iD2 can't report its EQ). Verified by spectrum: a +6 dB bell at 105 Hz (Q 2) raised a
+   113 Hz hum by +5.0…+5.9 dB (theory +5.8 dB) across three on/off pairs.
+   User feedback: the EQ should be visual (a response curve with draggable band points, like
+   iD Control) rather than sliders. Do this before or with the design pass.
+8. **Next: variable phase and polarity** (slot 1 all-pass; `dsp::apf_payloads` ready, untested
+   on hardware). Then processing for the optical inputs.
+9. **Packaging**: README screenshots, AUR package, then Flathub. Publish to GitHub only after explicit OK.
+
+## Goal: parity with iD Control, clean-room
+Everything iD Control does for the iD2, implemented from scratch: no Audient code, binaries,
+icons, images or doc text in the repo. Decompiled research stays private (`~/audient-re/`) and is
+used only to learn the protocol. Checklist against the documentation sections:
+- [x] Monitor control & mixes (monitor, dim, mono/MS, reference level, talkback, outputs, routing)
+- [x] Mixer (Main / Mix A / Mix B, pan, mute, solo, link, names, masters, Comfort Reverb)
+- [x] Audio loopback
+- [x] Smartgain, with a full-window overlay: countdown, measuring, results, Keep / Undo /
+  Retry failed / Retry all (also for runs started with the SMART button)
+- [x] Inputs: gain, 48V, ORBIT, HMX, LIFT, trim, HPF, compressor, EQ (4 bands), Record FX, order
+- [x] Inputs: variable phase and polarity (slot 1 all-pass). Verified by humming: polarity flips
+  the 2nd-harmonic phase by ~180°, phase 90° shifts it +27…36° (predicted +34°), level unchanged.
+  Note: the decompiled coefficient formula, taken literally, tunes the filter 2π too high and
+  was unstable at phase 180 on hardware; idmix uses the displayed RC corner frequency instead.
+- [x] Inputs: processing for the optical inputs (Optical tab: compressor, order, Record FX, 4-band
+  EQ for Dig 1–8; writes verified on the device, untested with an optical signal)
+- [x] Settings: FN assignment, global mute, optical mode, front meters, clock source, sample rate
+- [x] Settings: Volume Recall (switch; on connect idmix restores its saved monitor level, up or
+  down, as the vendor app does; it also re-enables the flag if the iD2 booted with it off)
+- [x] Metering: output meters (Main, ALT, phones) also in a separate window (header button)
+- [ ] Parked: manual monitor correction and RoomTune. Plan if resumed: (1) output correction
+  upload (unit 8: 24 bands per speaker, trim, delay, bypass; profiles kept host-side) = manual
+  correction with the EQ graph; (2) import filters exported by REW; (3) only then our own
+  sweep measurement + filter fitting. Needs a measurement mic with a calibration file; the
+  vendor's RM1 calibration comes from their server and isn't usable.
+- [x] Visual EQ: response curve, draggable band points (frequency/gain). To do: change Q by
+  Shift + vertical drag and by the mouse wheel over a point.
+
+## Open questions
+- The 8-byte EQ band records (unit 7, cs 6+slot) read back with GET, contrary to the research
+  notes. Bypass lives in the coefficients, so the records alone can't tell whether a band is on.
+ (docs vs. decoded behaviour)
+- Docs list HP1 sources Main Mix / Mix A / Mix B / Host (computer 1–2); the routing table offers
+  Virtual Thru 5+6. Check which source code "Host" uses before exposing it.
+- Docs: muting an analogue input in iD Control pulses its hardware button, so mixer mute for
+  inputs 1–2 may be the input mute (1, a, 1) rather than a −128 dB send. Verify.
+- Docs give Dim Amount −12…0 dB (default −10); the tested unit reads −15 dB.
+- Once the control channel stopped answering (EPROTO on every request) until the iD2 was
+  replugged, while it was connected through a USB hub that had likely gone to sleep. Unconfirmed.
+
+## Never
+- Request 5 commands (save/load boot state, reset, erase, reboot) and anything DFU/firmware.
+
+## Testing notes
+- Writes only with `IDMIX_ENABLE_WRITES=1`; every write is logged to stderr with a timestamp.
+- Run `~/builds/idmix/target/debug/idmix 2>/tmp/idmix.log`; only one copy runs at a time
+  (GTK single instance), so close the desktop window before starting a test copy.
+- Hardware tests: `target/debug/examples/probe` (`get`, `set`, `meters`, `changes`, `hpf`, `bell`).
+- Always start the app after a change before committing (a startup panic once slipped through).

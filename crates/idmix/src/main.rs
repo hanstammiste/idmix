@@ -1,0 +1,1431 @@
+//! idmix: control panel for Audient iD MK3 interfaces.
+
+mod eq;
+mod meter;
+mod mixer;
+mod prefs;
+mod signalmap;
+mod smartgain;
+mod taper;
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::mpsc::Sender;
+
+use adw::prelude::*;
+use gtk::glib;
+use idmix_core::controls::{self, Choice, Ctl, Value};
+use idmix_core::session::{self, Cmd, Event, SyncChoice};
+
+const APP_ID: &str = "io.github.idmix";
+
+/// Rebuilds the Optical page for a number of active optical channels.
+type OpticalUpdate = Box<dyn Fn(u8)>;
+
+enum Binding {
+    Switch(adw::SwitchRow),
+    Combo(adw::ComboRow, &'static [Choice]),
+    Scale(gtk::Scale),
+    Info(adw::ActionRow, fn(Value) -> String),
+    /// A large key (Mute, Dim) on the Monitor page.
+    Toggle(gtk::ToggleButton),
+    /// A tapered fader: its position is `fader_pos(dB)`.
+    Fader(gtk::Scale),
+    /// 48V: the row, the button's label and drawing, the device state and the hold progress.
+    Phantom { label: gtk::Label, area: gtk::DrawingArea, on: Rc<Cell<bool>>, fill: Rc<Cell<f64>> },
+    /// A segmented choice: one toggle per value.
+    Segment(Vec<(gtk::ToggleButton, i32)>),
+}
+
+#[derive(Clone, Copy)]
+enum MeterGroup {
+    Inputs,
+    Mixes,
+    Outputs,
+}
+
+struct Ui {
+    tx: Sender<Cmd>,
+    /// Set while applying device values so widget signals don't echo them back.
+    updating: Cell<bool>,
+    /// Widgets showing each control; a control can appear on several pages.
+    bindings: RefCell<HashMap<Ctl, Vec<Binding>>>,
+    /// Meter bars showing the loudest of meters `first..=last` of a group.
+    meters: RefCell<Vec<(MeterGroup, usize, usize, meter::Meter)>>,
+    /// Latest value of every control, for views that combine several (status, signal map).
+    values: RefCell<std::collections::HashMap<Ctl, Value>>,
+    band_status: gtk::Label,
+    /// "Changed on the iD2" marker on the Monitor page, and when idmix last set the level.
+    monitor_lit: gtk::Label,
+    monitor_sent: Cell<Option<std::time::Instant>>,
+    lit_timer: Rc<RefCell<Option<glib::SourceId>>>,
+    /// When the controls appeared; changes in the first moments are the initial read.
+    shown_at: Cell<Option<std::time::Instant>>,
+    /// Rebuilds the Optical page's channel list for this many active optical channels.
+    optical_update: RefCell<Option<OpticalUpdate>>,
+    /// GLOW chips per mic input: lit while both HMX and LIFT are on.
+    glow: RefCell<Vec<(u8, gtk::ToggleButton)>>,
+    /// Running against the simulated iD2.
+    demo: Cell<bool>,
+    banner: adw::Banner,
+    mixer: Rc<mixer::Mixer>,
+    eq: Rc<eq::Eq>,
+    root: gtk::Stack,
+    status: adw::StatusPage,
+    switcher: gtk::Box,
+    serial: adw::ActionRow,
+    firmware: adw::ActionRow,
+    toasts: adw::ToastOverlay,
+    sync_page: adw::StatusPage,
+    /// Serial of the connected device, for its saved mixer state.
+    serial_no: RefCell<String>,
+    /// Inputs included in the last Smartgain run; the iD2 clears its arming after a run.
+    sg_selection: Cell<[bool; controls::MIC_INPUTS as usize]>,
+    sg_results: Cell<[i32; controls::MIC_INPUTS as usize]>,
+    sg_status: Cell<i32>,
+    sg_countdown: Cell<i32>,
+    sg_duration: Cell<i32>,
+    sg_panel: smartgain::Panel,
+    /// Gains when the current Smartgain run started, to show before → after.
+    sg_gains_before: Cell<[f64; controls::MIC_INPUTS as usize]>,
+}
+
+impl Ui {
+    fn send(&self, ctl: Ctl, v: Value) {
+        if !self.updating.get() {
+            if ctl == Ctl::MonitorVolume {
+                self.monitor_sent.set(Some(std::time::Instant::now()));
+            }
+            let _ = self.tx.send(Cmd::Set(ctl, v));
+        }
+    }
+
+    fn bind(&self, ctl: Ctl, b: Binding) {
+        self.bindings.borrow_mut().entry(ctl).or_default().push(b);
+    }
+
+    fn apply(&self, e: Event) {
+        match e {
+            Event::Connected { serial, firmware, demo } => {
+                self.demo.set(demo);
+                if let Some(c) = self.status.child() {
+                    c.set_visible(false);
+                }
+                if demo {
+                    self.banner.set_title("Demo: a simulated iD2. Nothing is sent to any hardware.");
+                    self.banner.set_revealed(true);
+                }
+                self.serial.set_subtitle(&serial);
+                *self.serial_no.borrow_mut() = serial;
+                self.firmware.set_subtitle(&firmware);
+                self.status.set_title("Reading the iD2…");
+                self.status.set_description(None);
+            }
+            Event::Ready => {
+                self.attach_saved();
+                self.show_controls();
+            }
+            Event::Disconnected(why) => {
+                if let Some(c) = self.status.child() {
+                    c.set_visible(true);
+                }
+                let hint = if why.contains("ermission") {
+                    "\n\nInstall the udev rule from the idmix repository (udev/70-idmix.rules)."
+                } else if why.contains("fault") || why.contains("timed out") {
+                    "\n\nThe iD2 isn't answering. If it's connected through a monitor or USB hub, that hub may have \
+                     gone to sleep: wake the display, or use a USB port on the computer. Replugging the iD2 also helps."
+                } else {
+                    ""
+                };
+                self.mixer.detach();
+                self.status.set_title("No iD2 MK3 connected");
+                self.status.set_description(Some(&format!("{why}{hint}")));
+                self.root.set_visible_child_name("status");
+                self.switcher.set_visible(false);
+            }
+            Event::Value(ctl @ (Ctl::Send { .. } | Ctl::MixMaster(_)), v) => self.mixer.on_value(ctl, v.as_f64()),
+            Event::Value(ctl, v) => {
+                self.values.borrow_mut().insert(ctl, v);
+                self.follow_smartgain(ctl, v);
+                self.follow_status(ctl);
+                if matches!(ctl, Ctl::OpticalInMode | Ctl::SampleRate) {
+                    self.follow_optical();
+                }
+                if let Ctl::Hmx(a) | Ctl::Lift(a) = ctl {
+                    let v = self.values.borrow();
+                    let both = [Ctl::Hmx(a), Ctl::Lift(a)].iter().all(|c| v.get(c).is_some_and(|x| x.as_bool()));
+                    drop(v);
+                    self.updating.set(true);
+                    for (_, b) in self.glow.borrow().iter().filter(|(i, _)| *i == a) {
+                        b.set_active(both);
+                    }
+                    self.updating.set(false);
+                }
+                if ctl == Ctl::MonitorVolume {
+                    self.mark_device_change();
+                }
+                self.updating.set(true);
+                for b in self.bindings.borrow().get(&ctl).into_iter().flatten() {
+                match b {
+                    Binding::Switch(r) => r.set_active(v.as_bool()),
+                    Binding::Combo(r, choices) => r.set_selected(
+                        choices.iter().position(|c| c.1 == v.as_int()).map_or(gtk::INVALID_LIST_POSITION, |i| i as u32),
+                    ),
+                    Binding::Scale(s) => {
+                        // Device values can sit outside the documented range (e.g. dim at −15 dB); show them as-is.
+                        let adj = s.adjustment();
+                        adj.set_lower(adj.lower().min(v.as_f64()));
+                        s.set_value(v.as_f64());
+                    }
+                    Binding::Info(r, fmt) => r.set_subtitle(&fmt(v)),
+                    Binding::Toggle(b) => b.set_active(v.as_bool()),
+                    Binding::Fader(s) => s.set_value(fader_pos(v.as_f64())),
+                    Binding::Segment(items) => {
+                        for (b, value) in items {
+                            b.set_active(*value == v.as_int());
+                        }
+                    }
+                    Binding::Phantom { label, area, on, fill } => {
+                        on.set(v.as_bool());
+                        fill.set(0.0);
+                        label.set_label(phantom_label(v.as_bool()));
+                        area.queue_draw();
+                    }
+                }
+                }
+                self.updating.set(false);
+            }
+            Event::Meters { inputs, mixes, outputs } => {
+                for (group, first, last, bar) in self.meters.borrow().iter() {
+                    let src = match group {
+                        MeterGroup::Inputs => &inputs,
+                        MeterGroup::Mixes => &mixes,
+                        MeterGroup::Outputs => &outputs,
+                    };
+                    let db = src.get(*first..=*last).and_then(|s| s.iter().copied().reduce(f64::max));
+                    bar.set_db(db);
+                }
+            }
+            Event::SyncNeeded { differences } => match prefs::sync() {
+                prefs::SyncPref::KeepDevice => self.choose(SyncChoice::FromDevice),
+                prefs::SyncPref::RestoreSaved if session::writes_enabled() => self.choose(SyncChoice::ToDevice),
+                _ => self.ask_sync(&differences),
+            },
+            Event::Synced(msg) => {
+                self.attach_saved();
+                self.show_controls();
+                self.toasts.add_toast(adw::Toast::new(&msg));
+            }
+        }
+    }
+
+    /// Starts Smartgain on the included inputs (or, if none are switched on, the ones of the
+    /// previous run), re-arming them first.
+    /// Starts Smartgain on the included inputs (or, if none are switched on, the ones of the
+    /// previous run).
+    fn start_smartgain(&self) {
+        let on: [bool; controls::MIC_INPUTS as usize] = std::array::from_fn(|a| {
+            self.bindings.borrow().get(&Ctl::SgArmed(a as u8)).into_iter().flatten().any(|b| matches!(b, Binding::Switch(s) if s.is_active()))
+        });
+        let sel = if on.iter().any(|&x| x) { on } else { self.sg_selection.get() };
+        if !sel.iter().any(|&x| x) {
+            self.toasts.add_toast(adw::Toast::new("Include at least one input first"));
+            return;
+        }
+        self.run_smartgain(sel);
+    }
+
+    /// Arms exactly `sel` (the iD2 clears its arming after a run) and starts a run.
+    fn run_smartgain(&self, sel: [bool; controls::MIC_INPUTS as usize]) {
+        self.sg_selection.set(sel);
+        for (a, &armed) in sel.iter().enumerate() {
+            let _ = self.tx.send(Cmd::Set(Ctl::SgArmed(a as u8), Value::Bool(armed)));
+        }
+        // The iD2 can drop a command that arrives right after a change; give it a moment.
+        let tx = self.tx.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(400), move || {
+            let _ = tx.send(Cmd::Set(Ctl::SgTrigger, Value::Int(controls::SG_RUN)));
+        });
+    }
+
+    fn gain(&self, a: usize) -> f64 {
+        self.bindings
+            .borrow()
+            .get(&Ctl::Gain(a as u8))
+            .into_iter()
+            .flatten()
+            .find_map(|b| if let Binding::Scale(s) = b { Some(s.value()) } else { None })
+            .unwrap_or(0.0)
+    }
+
+    /// Inputs of the last run that didn't pass.
+    fn smartgain_failed(&self) -> [bool; controls::MIC_INPUTS as usize] {
+        let (sel, res) = (self.sg_selection.get(), self.sg_results.get());
+        std::array::from_fn(|a| sel[a] && res[a] != 1)
+    }
+
+    /// Announces the outcome when a Smartgain run ends (status leaves "measuring").
+    fn follow_smartgain(&self, ctl: Ctl, v: Value) {
+        match ctl {
+            Ctl::SgResult(a) => {
+                let mut r = self.sg_results.get();
+                r[a as usize] = v.as_int();
+                self.sg_results.set(r);
+            }
+            Ctl::SgCountdown => self.sg_countdown.set(v.as_int()),
+            Ctl::SgDuration => self.sg_duration.set(v.as_int()),
+            Ctl::SgStatus => {
+                let (was, now) = (self.sg_status.replace(v.as_int()), v.as_int());
+                if was != 1 && now == 1 {
+                    // Also covers runs started with the SMART button: take the iD2's arming.
+                    let armed: [bool; controls::MIC_INPUTS as usize] = std::array::from_fn(|a| {
+                        self.bindings.borrow().get(&Ctl::SgArmed(a as u8)).into_iter().flatten().any(|b| matches!(b, Binding::Switch(s) if s.is_active()))
+                    });
+                    if armed.iter().any(|&x| x) {
+                        self.sg_selection.set(armed);
+                    }
+                    self.sg_gains_before.set(std::array::from_fn(|a| self.gain(a)));
+                    self.sg_panel.run(self.sg_countdown.get(), self.sg_duration.get());
+                } else if was == 1 && now != 1 {
+                    let sel = self.sg_selection.get();
+                    let mut lines: Vec<String> = (0..sel.len())
+                        .filter(|&a| sel[a])
+                        .map(|a| {
+                            let r = self.sg_results.get()[a];
+                            format!(
+                                "Input {}: {}, gain {:.0} dB (was {:.0} dB)",
+                                a + 1,
+                                controls::SG_RESULTS.get(r as usize).copied().unwrap_or("?"),
+                                self.gain(a),
+                                self.sg_gains_before.get()[a]
+                            )
+                        })
+                        .collect();
+                    if self.sg_results.get().iter().any(|&r| r == 2 || r == 4) {
+                        lines.push("Perform louder during the measurement, or choose a longer measurement time.".into());
+                    }
+                    let head = if now == 2 { "Smartgain done" } else { "Smartgain didn't finish" };
+                    let failed = self.smartgain_failed().iter().any(|&x| x);
+                    self.sg_panel.results(head, &lines.join("\n"), failed);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Adopts the saved mixer and EQ for this device; a demo keeps its own state and saves nothing.
+    fn attach_saved(&self) {
+        if !self.demo.get() {
+            self.mixer.attach(&self.serial_no.borrow());
+            self.eq.attach(&self.serial_no.borrow());
+        }
+    }
+
+    fn show_controls(&self) {
+        self.root.set_visible_child_name("main");
+        self.switcher.set_visible(true);
+        self.shown_at.set(Some(std::time::Instant::now()));
+    }
+
+    /// Shows only the optical channels the current mode and sample rate carry.
+    fn follow_optical(&self) {
+        let v = self.values.borrow();
+        let (Some(mode), Some(rate)) = (v.get(&Ctl::OpticalInMode), v.get(&Ctl::SampleRate)) else { return };
+        let n = controls::optical_channels(mode.as_int(), rate.as_int());
+        drop(v);
+        self.mixer.set_optical(n);
+        if let Some(f) = self.optical_update.borrow().as_ref() {
+            f(n);
+        }
+    }
+
+    /// "iD2 MK3 · 48 kHz · Internal clock" in the band.
+    fn follow_status(&self, ctl: Ctl) {
+        if !matches!(ctl, Ctl::SampleRate | Ctl::ClockSource) {
+            return;
+        }
+        let v = self.values.borrow();
+        let rate = v.get(&Ctl::SampleRate).map(|r| {
+            let khz = f64::from(r.as_int()) / 1000.0;
+            if khz.fract() == 0.0 { format!("{khz:.0} kHz") } else { format!("{khz:.1} kHz") }
+        });
+        let clock = v.get(&Ctl::ClockSource).map(|c| if c.as_int() == 1 { "Optical clock" } else { "Internal clock" });
+        let parts: Vec<String> = ["iD2 MK3".to_owned()].into_iter().chain(rate).chain(clock.map(str::to_owned)).collect();
+        self.band_status.set_label(&parts.join(" · "));
+    }
+
+    /// Lights the Monitor page's marker when the level changed on the iD2 (its knob), not by
+    /// idmix: no idmix change in the last 1.5 s, and not the initial read.
+    fn mark_device_change(&self) {
+        let now = std::time::Instant::now();
+        let recent = |t: Option<std::time::Instant>, s: f64| t.is_some_and(|t| now.duration_since(t).as_secs_f64() < s);
+        if recent(self.monitor_sent.get(), 1.5) || self.shown_at.get().is_none() || recent(self.shown_at.get(), 2.0) {
+            return;
+        }
+        self.monitor_lit.set_label("Changed on the iD2");
+        self.monitor_lit.set_visible(true);
+        if let Some(id) = self.lit_timer.borrow_mut().take() {
+            id.remove();
+        }
+        let (lit, timer) = (self.monitor_lit.clone(), self.lit_timer.clone());
+        *self.lit_timer.borrow_mut() = Some(glib::timeout_add_local_once(std::time::Duration::from_secs(4), move || {
+            // The source is finished once this runs; forget it so it's never removed twice.
+            timer.borrow_mut().take();
+            lit.set_visible(false);
+        }));
+    }
+
+    fn choose(&self, choice: SyncChoice) {
+        self.status.set_title("Syncing…");
+        self.status.set_description(None);
+        self.root.set_visible_child_name("status");
+        let _ = self.tx.send(Cmd::Sync(choice));
+    }
+
+    /// Shows the in-window sync prompt; the controls stay hidden until a choice is made.
+    fn ask_sync(&self, differences: &[String]) {
+        const SHOWN: usize = 8;
+        let n = differences.len();
+        let mut body = format!(
+            "{n} setting{} differ{} between the iD2 and idmix's saved settings:\n\n",
+            if n == 1 { "" } else { "s" },
+            if n == 1 { "s" } else { "" }
+        );
+        for d in differences.iter().take(SHOWN) {
+            body += &format!("• {d}\n");
+        }
+        if n > SHOWN {
+            body += &format!("• …and {} more\n", n - SHOWN);
+        }
+        body += "\nMonitor, output and headphone levels and 48V phantom power are never synced.";
+        self.sync_page.set_description(Some(&body));
+        self.root.set_visible_child_name("sync");
+        self.switcher.set_visible(false);
+    }
+}
+
+/// The in-window sync prompt: a page with the three choices.
+fn sync_page(ui: &Rc<Ui>) {
+    let buttons = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    buttons.set_halign(gtk::Align::Center);
+    let choices = [
+        ("Restore Saved Settings", SyncChoice::ToDevice, true),
+        ("Keep iD2 Settings", SyncChoice::FromDevice, false),
+        ("Don't Sync", SyncChoice::Skip, false),
+    ];
+    for (label, choice, suggested) in choices {
+        // Restoring writes to the device, so it needs writes enabled.
+        if choice == SyncChoice::ToDevice && !session::writes_enabled() {
+            continue;
+        }
+        let b = gtk::Button::with_label(label);
+        b.add_css_class("pill");
+        if suggested {
+            b.add_css_class("suggested-action");
+        }
+        let u = ui.clone();
+        b.connect_clicked(move |_| u.choose(choice));
+        buttons.append(&b);
+    }
+    let hint = gtk::Label::new(Some("You can choose a default on the Device page."));
+    hint.add_css_class("dim-label");
+    buttons.append(&hint);
+    ui.sync_page.set_child(Some(&buttons));
+    ui.root.add_named(&ui.sync_page, Some("sync"));
+}
+
+/// Meter zone thresholds and colours (green → yellow → red), applied to every meter at once.
+fn meter_settings(ui: &Rc<Ui>, p: &adw::PreferencesPage) {
+    let g = adw::PreferencesGroup::builder()
+        .title("Meters")
+        .description("Green is a normal level, yellow is getting hot, red is close to clipping.")
+        .build();
+    p.add(&g);
+    let z = meter::zones();
+    let redraw = {
+        let u = ui.clone();
+        move || {
+            for (_, _, _, m) in u.meters.borrow().iter() {
+                m.area.queue_draw();
+            }
+        }
+    };
+    let spin = |title: &str, value: f64| {
+        adw::SpinRow::builder()
+            .use_markup(false)
+            .title(title)
+            .adjustment(&gtk::Adjustment::new(value, -60.0, 0.0, 1.0, 3.0, 0.0))
+            .digits(0)
+            .build()
+    };
+    let yellow = spin("Yellow from (dBFS)", z.yellow);
+    let red = spin("Red from (dBFS)", z.red);
+    for (row, is_red) in [(&yellow, false), (&red, true)] {
+        let r = redraw.clone();
+        row.connect_value_notify(move |row| {
+            let mut z = meter::zones();
+            if is_red { z.red = row.value() } else { z.yellow = row.value() }
+            meter::set_zones(z);
+            r();
+        });
+        g.add(row);
+    }
+    let colours = adw::ActionRow::builder().use_markup(false).title("Colours").build();
+    let dialog = gtk::ColorDialog::builder().with_alpha(false).build();
+    for i in 0..3 {
+        let b = gtk::ColorDialogButton::builder().dialog(&dialog).rgba(&z.colours[i]).valign(gtk::Align::Center).build();
+        b.set_tooltip_text(Some(["Normal (green)", "Hot (yellow)", "Clipping (red)"][i]));
+        let r = redraw.clone();
+        b.connect_rgba_notify(move |b| {
+            let mut z = meter::zones();
+            z.colours[i] = b.rgba();
+            meter::set_zones(z);
+            r();
+        });
+        colours.add_suffix(&b);
+    }
+    g.add(&colours);
+}
+
+/// libadwaita settings pages cap their width at 600 px internally; idmix's pages hold channel
+/// panels and meters, so let them use up to `max` like the Monitor page.
+fn widen(page: &adw::PreferencesPage, max: i32) -> &adw::PreferencesPage {
+    let mut stack: Vec<gtk::Widget> = vec![page.clone().upcast()];
+    while let Some(w) = stack.pop() {
+        if let Some(clamp) = w.downcast_ref::<adw::Clamp>() {
+            clamp.set_maximum_size(max);
+            clamp.set_tightening_threshold(max * 3 / 4);
+        }
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            child = c.next_sibling();
+            stack.push(c);
+        }
+    }
+    page
+}
+
+/// A titled group appended to a plain box (pages built without `PreferencesPage`).
+fn group_in(body: &gtk::Box, title: &str) -> adw::PreferencesGroup {
+    let g = adw::PreferencesGroup::builder().title(title).build();
+    body.append(&g);
+    g
+}
+
+fn group(page: &adw::PreferencesPage, title: &str) -> adw::PreferencesGroup {
+    let g = adw::PreferencesGroup::builder().title(title).build();
+    page.add(&g);
+    g
+}
+
+fn switch(ui: &Rc<Ui>, g: &adw::PreferencesGroup, title: &str, ctl: Ctl) {
+    let row = adw::SwitchRow::builder().use_markup(false).title(title).build();
+    let u = ui.clone();
+    row.connect_active_notify(move |r| u.send(ctl, Value::Bool(r.is_active())));
+    g.add(&row);
+    ui.bind(ctl, Binding::Switch(row));
+}
+
+fn phantom_label(on: bool) -> &'static str {
+    if on { "48V on" } else { "48V" }
+}
+
+/// 48V phantom power: turning it on needs the button held (time set on the Device page), so a
+/// stray click can't send 48V into a mic that can't take it. Turning it off is a plain click.
+/// The button is dim red when off and bright red when on; while held, bright red fills it from
+/// left to right over the hold time.
+fn phantom(ui: &Rc<Ui>, a: u8) -> gtk::Button {
+    let ctl = Ctl::Phantom(a);
+    let on = Rc::new(Cell::new(false));
+    // Fill fraction 0..=1 while holding.
+    let fill = Rc::new(Cell::new(0.0f64));
+    let area = gtk::DrawingArea::builder().content_width(150).content_height(34).build();
+    let (o, f) = (on.clone(), fill.clone());
+    area.set_draw_func(move |_, cr, w, h| {
+        let (w, h) = (f64::from(w), f64::from(h));
+        cr.set_source_rgb(0.40, 0.07, 0.07);
+        cr.rectangle(0.0, 0.0, w, h);
+        let _ = cr.fill();
+        let frac = if o.get() { 1.0 } else { f.get() };
+        cr.set_source_rgb(0.86, 0.10, 0.10);
+        cr.rectangle(0.0, 0.0, w * frac, h);
+        let _ = cr.fill();
+    });
+    let label = gtk::Label::new(Some(phantom_label(false)));
+    // White text reads on both reds in light and dark themes.
+    let attrs = gtk::pango::AttrList::new();
+    attrs.insert(gtk::pango::AttrColor::new_foreground(u16::MAX, u16::MAX, u16::MAX));
+    label.set_attributes(Some(&attrs));
+    let overlay = gtk::Overlay::new();
+    overlay.set_child(Some(&area));
+    overlay.add_overlay(&label);
+    let button = gtk::Button::builder().child(&overlay).valign(gtk::Align::Center).overflow(gtk::Overflow::Hidden).build();
+    button.add_css_class("flat");
+    let timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
+    let held = Rc::new(Cell::new(false));
+
+    let press = gtk::GestureClick::new();
+    press.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let (u, o, t, h, l, f, ar) = (ui.clone(), on.clone(), timer.clone(), held.clone(), label.clone(), fill.clone(), area.clone());
+    press.connect_pressed(move |_, _, _, _| {
+        let secs = prefs::phantom_hold();
+        if o.get() || secs <= 0.0 {
+            return;
+        }
+        l.set_label("Keep holding…");
+        let start = std::time::Instant::now();
+        let (t3, f2) = (t.clone(), f.clone());
+        ar.add_tick_callback(move |a, _| {
+            if t3.borrow().is_none() {
+                return glib::ControlFlow::Break;
+            }
+            f2.set((start.elapsed().as_secs_f64() / secs).min(1.0));
+            a.queue_draw();
+            glib::ControlFlow::Continue
+        });
+        let (u, h, t2, l, f) = (u.clone(), h.clone(), t.clone(), l.clone(), f.clone());
+        *t.borrow_mut() = Some(glib::timeout_add_local_once(std::time::Duration::from_secs_f64(secs), move || {
+            t2.borrow_mut().take();
+            h.set(true);
+            f.set(1.0);
+            l.set_label(phantom_label(true));
+            u.send(ctl, Value::Bool(true));
+        }));
+    });
+    let (o, t, l, f, ar) = (on.clone(), timer.clone(), label.clone(), fill.clone(), area.clone());
+    let cancel = move || {
+        if let Some(id) = t.borrow_mut().take() {
+            id.remove();
+            f.set(0.0);
+            ar.queue_draw();
+            l.set_label(phantom_label(o.get()));
+        }
+    };
+    let c = cancel.clone();
+    press.connect_released(move |_, _, _, _| c());
+    press.connect_cancel(move |_, _| cancel());
+    button.add_controller(press);
+
+    let (u, o, l) = (ui.clone(), on.clone(), label.clone());
+    button.connect_clicked(move |_| {
+        // The release that ends a successful hold also "clicks"; it mustn't turn 48V off again.
+        if held.replace(false) {
+            return;
+        }
+        if o.get() {
+            u.send(ctl, Value::Bool(false));
+        } else if prefs::phantom_hold() <= 0.0 {
+            u.send(ctl, Value::Bool(true));
+        } else {
+            // A plain click explains itself on the button, then the label returns.
+            l.set_label("Hold to turn on");
+            let (l, o) = (l.clone(), o.clone());
+            glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
+                if l.label() == "Hold to turn on" {
+                    l.set_label(phantom_label(o.get()));
+                }
+            });
+        }
+    });
+    ui.bind(ctl, Binding::Phantom { label, area, on, fill });
+    button
+}
+
+fn combo_row(title: &str, choices: &[Choice]) -> adw::ComboRow {
+    let names: Vec<&str> = choices.iter().map(|c| c.0).collect();
+    adw::ComboRow::builder().use_markup(false).title(title).model(&gtk::StringList::new(&names)).build()
+}
+
+fn combo(ui: &Rc<Ui>, g: &adw::PreferencesGroup, title: &str, ctl: Ctl, choices: &'static [Choice]) {
+    let row = combo_row(title, choices);
+    let u = ui.clone();
+    row.connect_selected_notify(move |r| {
+        if let Some(c) = choices.get(r.selected() as usize) {
+            u.send(ctl, Value::Int(c.1));
+        }
+    });
+    g.add(&row);
+    ui.bind(ctl, Binding::Combo(row, choices));
+}
+
+/// Stereo route: writes the left destination and left + 1 to the right one.
+fn route(ui: &Rc<Ui>, g: &adw::PreferencesGroup, title: &str, pair: u8) {
+    let choices = controls::route_choices(pair);
+    let row = combo_row(title, choices);
+    let u = ui.clone();
+    row.connect_selected_notify(move |r| {
+        if let Some(c) = choices.get(r.selected() as usize) {
+            u.send(Ctl::Route(2 * pair), Value::Int(c.1));
+            u.send(Ctl::Route(2 * pair + 1), Value::Int(c.1 + 1));
+        }
+    });
+    g.add(&row);
+    ui.bind(Ctl::Route(2 * pair), Binding::Combo(row, choices));
+}
+
+fn scale(ui: &Rc<Ui>, g: &adw::PreferencesGroup, title: &str, ctl: Ctl, min: f64, max: f64) {
+    knob(ui, g, title, ctl, (min, max, 1.0), |v| format!("{v:.0} dB"));
+}
+
+/// A slider row for a real-valued setting; `range` is (min, max, step).
+fn knob(ui: &Rc<Ui>, g: &adw::PreferencesGroup, title: &str, ctl: Ctl, range: (f64, f64, f64), fmt: fn(f64) -> String) {
+    let (min, max, step) = range;
+    let s = slider(min, max, step);
+    s.set_hexpand(true);
+    s.set_draw_value(true);
+    s.set_value_pos(gtk::PositionType::Right);
+    s.set_format_value_func(move |_, v| fmt(v));
+    let u = ui.clone();
+    s.connect_value_changed(move |s| u.send(ctl, Value::Real((s.value() / step).round() * step)));
+    let row = adw::ActionRow::builder().use_markup(false).title(title).build();
+    row.add_suffix(&s);
+    g.add(&row);
+    ui.bind(ctl, Binding::Scale(s));
+}
+
+/// Comfort Reverb settings. The return level is the Reverb Return channel in each mix.
+fn reverb_group(ui: &Rc<Ui>, p: &gtk::Box) {
+    let g = adw::PreferencesGroup::builder()
+        .title("Comfort Reverb")
+        .description("Unavailable above 96 kHz. Damping is shown as the frequency the iD2 stores.")
+        .build();
+    p.append(&g);
+    knob(ui, &g, "Decay (short – long)", Ctl::ReverbDecay, (0.0, 1.0, 0.01), |v| format!("{:.0} %", v * 100.0));
+    knob(ui, &g, "Damping", Ctl::ReverbDamping, (20.0, 20000.0, 10.0), |v| format!("{v:.0} Hz"));
+    knob(ui, &g, "Blend (early – late)", Ctl::ReverbBlend, (0.0, 1.0, 0.01), |v| format!("{:.0} %", v * 100.0));
+}
+
+fn info(ui: &Rc<Ui>, g: &adw::PreferencesGroup, title: &str, ctl: Ctl, fmt: fn(Value) -> String) {
+    let row = adw::ActionRow::builder().use_markup(false).title(title).subtitle_selectable(true).build();
+    g.add(&row);
+    ui.bind(ctl, Binding::Info(row, fmt));
+}
+
+/// A slider that ignores the mouse wheel and scrolls the page instead, so scrolling
+/// through a page can never change a level.
+pub(crate) fn slider(min: f64, max: f64, step: f64) -> gtk::Scale {
+    let s = gtk::Scale::with_range(gtk::Orientation::Horizontal, min, max, step);
+    let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+    wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
+    wheel.connect_scroll(|c, _, dy| {
+        if let Some(sw) = c.widget().and_then(|w| w.ancestor(gtk::ScrolledWindow::static_type())).and_downcast::<gtk::ScrolledWindow>() {
+            let adj = sw.vadjustment();
+            adj.set_value(adj.value() + dy * adj.step_increment().max(50.0));
+        }
+        glib::Propagation::Stop
+    });
+    s.add_controller(wheel);
+    s
+}
+
+fn level_bar(ui: &Ui, which: MeterGroup, first: usize, last: usize) -> gtk::DrawingArea {
+    meter_widget(ui, which, first, last, gtk::Orientation::Horizontal)
+}
+
+fn meter_widget(ui: &Ui, which: MeterGroup, first: usize, last: usize, o: gtk::Orientation) -> gtk::DrawingArea {
+    let m = meter::Meter::new(o);
+    let area = m.area.clone();
+    ui.meters.borrow_mut().push((which, first, last, m));
+    area
+}
+
+fn meters(ui: &Rc<Ui>, g: &adw::PreferencesGroup, which: MeterGroup, labels: &[(&str, usize)]) {
+    for &(label, i) in labels {
+        let row = adw::ActionRow::builder().use_markup(false).title(label).build();
+        row.add_suffix(&level_bar(ui, which, i, i));
+        g.add(&row);
+    }
+}
+
+/// Output meters (Main, ALT, phones) in a window of their own, to keep them in view. The window is
+/// built once and hidden on close, so its meters stay registered only once. It isn't added to
+/// the application, so it doesn't keep idmix running after the main window closes.
+fn meters_button(ui: &Rc<Ui>) -> gtk::Button {
+    let button = gtk::Button::from_icon_name("utilities-system-monitor-symbolic");
+    button.set_tooltip_text(Some("Output meters in their own window"));
+    let window: Rc<RefCell<Option<adw::Window>>> = Rc::default();
+    let u = ui.clone();
+    button.connect_clicked(move |_| {
+        let mut w = window.borrow_mut();
+        let win = w.get_or_insert_with(|| {
+            let page = adw::PreferencesPage::new();
+            let g = group(&page, "Outputs");
+            meters(&u, &g, MeterGroup::Outputs, &[("Main L", 0), ("Main R", 1), ("ALT L", 2), ("ALT R", 3), ("Phones L", 4), ("Phones R", 5)]);
+            let view = adw::ToolbarView::new();
+            view.add_top_bar(&adw::HeaderBar::new());
+            view.set_content(Some(&page));
+            adw::Window::builder()
+                .title("idmix meters")
+                .default_width(380)
+                .default_height(420)
+                .hide_on_close(true)
+                .content(&view)
+                .build()
+        });
+        win.present();
+    });
+    button
+}
+
+fn fader_pos(db: f64) -> f64 {
+    taper::pos(db, 0.0)
+}
+
+fn fader_db(pos: f64) -> f64 {
+    taper::db(pos, 0.0)
+}
+
+/// dB with a real minus sign, as signage sets it.
+fn db_text(v: f64) -> String {
+    format!("{v:.0}").replace('-', "\u{2212}")
+}
+
+fn key(ui: &Rc<Ui>, label: &str, ctl: Ctl) -> gtk::ToggleButton {
+    let b = gtk::ToggleButton::with_label(label);
+    b.add_css_class("key");
+    b.set_hexpand(true);
+    let u = ui.clone();
+    b.connect_toggled(move |b| u.send(ctl, Value::Bool(b.is_active())));
+    ui.bind(ctl, Binding::Toggle(b.clone()));
+    b
+}
+
+/// A compact output fader with its meters, value and mute. `outputs` are the volume controls it
+/// drives together; `meters` the output meters shown beside it.
+fn output_fader(ui: &Rc<Ui>, title: &str, outputs: &'static [u8], meters: &[usize]) -> gtk::Box {
+    let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).width_request(96).build();
+    col.append(&gtk::Label::builder().label(title).xalign(0.0).css_classes(["heading-l"]).build());
+    let value = gtk::Label::builder().xalign(0.0).css_classes(["value-l"]).build();
+    col.append(&value);
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    let f = slider(0.0, 100.0, 0.5);
+    f.set_orientation(gtk::Orientation::Vertical);
+    f.set_inverted(true);
+    f.add_css_class("fader");
+    f.add_css_class("small");
+    f.set_size_request(-1, 262);
+    let (u, v) = (ui.clone(), value.clone());
+    f.connect_value_changed(move |s| {
+        let db = fader_db(s.value()).round();
+        v.set_label(&taper::text(db, 0));
+        for &o in outputs {
+            u.send(Ctl::OutVolume(o), Value::Real(db));
+        }
+    });
+    ui.bind(Ctl::OutVolume(outputs[0]), Binding::Fader(f.clone()));
+    row.append(&f);
+    for &i in meters {
+        let m = meter_widget(ui, MeterGroup::Outputs, i, i, gtk::Orientation::Vertical);
+        m.set_size_request(-1, 262);
+        row.append(&m);
+    }
+    col.append(&row);
+    let mute = gtk::ToggleButton::with_label("Mute");
+    mute.add_css_class("key");
+    mute.add_css_class("key-s");
+    let u = ui.clone();
+    mute.connect_toggled(move |b| {
+        for &o in outputs {
+            u.send(Ctl::OutMute(o), Value::Bool(b.is_active()));
+        }
+    });
+    ui.bind(Ctl::OutMute(outputs[0]), Binding::Toggle(mute.clone()));
+    col.append(&mute);
+    col
+}
+
+/// The page opened most: the monitor level as one big number, Mute and Dim as keys, the output
+/// meters, then the less frequent settings.
+fn monitor_page(ui: &Rc<Ui>) -> gtk::ScrolledWindow {
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 28);
+    body.set_margin_top(24);
+    body.set_margin_bottom(24);
+    body.set_margin_start(28);
+    body.set_margin_end(28);
+    let top = gtk::Box::new(gtk::Orientation::Horizontal, 32);
+
+    // A console-style fader with a dB scale, beside the level as one big number and the keys.
+    let left = gtk::Box::new(gtk::Orientation::Horizontal, 28);
+    left.set_hexpand(true);
+    let fader = slider(0.0, 100.0, 0.5);
+    fader.set_orientation(gtk::Orientation::Vertical);
+    fader.set_inverted(true);
+    fader.add_css_class("fader");
+    fader.set_size_request(-1, 320);
+    fader.set_vexpand(false);
+    left.set_valign(gtk::Align::Start);
+    for (v, l) in [(0.0, "0"), (-10.0, "\u{2212}10"), (-20.0, "\u{2212}20"), (-30.0, "\u{2212}30"), (-40.0, "\u{2212}40"), (-60.0, "\u{2212}60"), (-128.0, "\u{2212}\u{221e}")] {
+        fader.add_mark(fader_pos(v), gtk::PositionType::Left, Some(l));
+    }
+    let info = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    info.set_hexpand(true);
+    let title = gtk::Label::builder().label("Monitor level").xalign(0.0).css_classes(["heading-l"]).build();
+    let number = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let hero = gtk::Label::builder().label("\u{2212}128").css_classes(["hero"]).build();
+    let unit = gtk::Label::builder().label("dB").valign(gtk::Align::Start).css_classes(["hero-unit"]).build();
+    number.append(&hero);
+    number.append(&unit);
+    ui.monitor_lit.set_halign(gtk::Align::Start);
+    ui.monitor_lit.set_visible(false);
+    let (u, h) = (ui.clone(), hero.clone());
+    fader.connect_value_changed(move |s| {
+        let db = fader_db(s.value()).round();
+        h.set_label(&db_text(db));
+        u.send(Ctl::MonitorVolume, Value::Real(db));
+    });
+    ui.bind(Ctl::MonitorVolume, Binding::Fader(fader.clone()));
+    let keys = gtk::Box::builder().spacing(12).homogeneous(true).margin_top(16).valign(gtk::Align::End).vexpand(true).build();
+    keys.append(&key(ui, "Mute", Ctl::MonitorMute));
+    keys.append(&key(ui, "Dim", Ctl::Dim));
+    for w in [title.upcast_ref::<gtk::Widget>(), number.upcast_ref(), ui.monitor_lit.upcast_ref(), keys.upcast_ref()] {
+        info.append(w);
+    }
+    let fader_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    fader_row.append(&fader);
+    for i in 0..2 {
+        let m = meter_widget(ui, MeterGroup::Outputs, i, i, gtk::Orientation::Vertical);
+        m.set_size_request(-1, 320);
+        fader_row.append(&m);
+    }
+    left.append(&fader_row);
+    left.append(&info);
+    // The keys sit at the fader's foot; their expand mustn't stretch the page.
+    left.set_vexpand(false);
+    top.set_vexpand(false);
+
+    let phones = output_fader(ui, "Phones", &[4], &[4, 5]);
+    let alt = output_fader(ui, "ALT", &[2, 3], &[2, 3]);
+    top.append(&left);
+    top.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+    top.append(&phones);
+    top.append(&alt);
+    body.append(&top);
+
+    let g = adw::PreferencesGroup::builder().title("Listening").build();
+    body.append(&g);
+    combo(ui, &g, "Source", Ctl::MonitorSource, controls::MONITOR_SOURCES);
+    scale(ui, &g, "Dim amount", Ctl::DimAmount, -12.0, 0.0);
+    switch(ui, &g, "Reference level", Ctl::Reference);
+    switch(ui, &g, "Volume recall (restore the last monitor level when the iD2 connects)", Ctl::VolumeRecall);
+    let p = body.clone();
+    let g = group_in(&p, "Talkback");
+    combo(ui, &g, "Source", Ctl::TalkbackSource, controls::TALKBACK_SOURCES);
+    switch(ui, &g, "Talk (sends the source to the headphones, dims the monitors)", Ctl::TalkbackOn);
+    let g = group_in(&p, "Mono");
+    switch(ui, &g, "Mono", Ctl::Mono);
+    combo(ui, &g, "Mono channel", Ctl::MonoChannel, controls::MONO_CHANNELS);
+    switch(ui, &g, "Mid/side", Ctl::MidSide);
+    let clamp = adw::Clamp::builder().maximum_size(1000).child(&body).build();
+    gtk::ScrolledWindow::builder().child(&clamp).hscrollbar_policy(gtk::PolicyType::Never).build()
+}
+
+/// Every destination as a column: its source, then its level faders with meters and mutes.
+fn outputs_page(ui: &Rc<Ui>) -> gtk::ScrolledWindow {
+    let cols = gtk::Box::builder().spacing(28).homogeneous(true).margin_top(20).margin_bottom(24).margin_start(28).margin_end(28).build();
+    let column = |title: &str, sub: &str, pair: u8| {
+        let col = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        col.append(&gtk::Label::builder().label(title).xalign(0.0).css_classes(["heading-xl"]).build());
+        col.append(&gtk::Label::builder().label(sub).xalign(0.0).css_classes(["dim-label-s"]).build());
+        let g = adw::PreferencesGroup::new();
+        route(ui, &g, "Source", pair);
+        col.append(&g);
+        col
+    };
+    let faders = |a: gtk::Box, b: Option<gtk::Box>| {
+        let row = gtk::Box::builder().spacing(18).margin_top(8).build();
+        row.append(&a);
+        if let Some(b) = b {
+            row.append(&b);
+        }
+        row
+    };
+    let main = column("Main", "outputs 1\u{2013}2 \u{b7} speakers", 0);
+    main.append(&faders(output_fader(ui, "Left", &[0], &[0]), Some(output_fader(ui, "Right", &[1], &[1]))));
+    let alt = column("ALT", "outputs 3\u{2013}4", 1);
+    alt.append(&faders(output_fader(ui, "Left", &[2], &[2]), Some(output_fader(ui, "Right", &[3], &[3]))));
+    let phones = column("Phones", "headphones \u{b7} outputs 5\u{2013}6", 2);
+    phones.append(&faders(output_fader(ui, "Level", &[4], &[4, 5]), None));
+    let loopback = column("Loopback", "to the computer as inputs 11\u{2013}12", 3);
+    for c in [&main, &alt, &phones, &loopback] {
+        cols.append(c);
+    }
+    let clamp = adw::Clamp::builder().maximum_size(1200).child(&cols).build();
+    gtk::ScrolledWindow::builder().child(&clamp).hscrollbar_policy(gtk::PolicyType::Never).build()
+}
+
+fn inputs_page(ui: &Rc<Ui>) -> adw::PreferencesPage {
+    let p = adw::PreferencesPage::new();
+    let g = adw::PreferencesGroup::builder()
+        .title("Smartgain")
+        .description("Include the inputs to measure, press Start, then perform at your loudest after the countdown. “Undo last run” puts back the gains from just before the most recent run. Later runs reuse the last selection.")
+        .build();
+    p.add(&g);
+    combo(ui, &g, "Measurement time", Ctl::SgDuration, controls::SG_DURATIONS);
+    combo(ui, &g, "Countdown", Ctl::SgCountdown, controls::SG_COUNTDOWNS);
+    info(ui, &g, "Status", Ctl::SgStatus, |v| controls::SG_STATUS.get(v.as_int() as usize).copied().unwrap_or("?").to_owned());
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    buttons.set_valign(gtk::Align::Center);
+    for (label, value, class) in [("Start", controls::SG_RUN, "suggested-action"), ("Stop", controls::SG_STOP, ""), ("Undo last run", controls::SG_RESTORE, "")] {
+        let b = gtk::Button::with_label(label);
+        if !class.is_empty() {
+            b.add_css_class(class);
+        }
+        let u = ui.clone();
+        b.connect_clicked(move |_| {
+            if value == controls::SG_RUN {
+                u.start_smartgain();
+            } else {
+                let _ = u.tx.send(Cmd::Set(Ctl::SgTrigger, Value::Int(value)));
+            }
+        });
+        buttons.append(&b);
+    }
+    let row = adw::ActionRow::builder().use_markup(false).title("Run").build();
+    row.add_suffix(&buttons);
+    g.add(&row);
+    for a in 0..controls::MIC_INPUTS {
+        let name = format!("Input {}", a + 1);
+        switch(ui, &g, &format!("Include {name}"), Ctl::SgArmed(a));
+        combo(ui, &g, &format!("{name} target"), Ctl::SgTarget(a), controls::SG_TARGETS);
+        info(ui, &g, &format!("{name} last result"), Ctl::SgResult(a), |v| {
+            controls::SG_RESULTS.get(v.as_int() as usize).copied().unwrap_or("?").to_owned()
+        });
+    }
+    let panels = gtk::Box::builder().spacing(24).homogeneous(true).margin_top(8).build();
+    for a in 0..controls::MIC_INPUTS {
+        panels.append(&channel_panel(ui, a));
+    }
+    let holder = adw::PreferencesGroup::new();
+    holder.add(&panels);
+    // Channels first: they're what you touch; Smartgain follows.
+    p.remove(&g);
+    p.add(&holder);
+    p.add(&g);
+    for a in 0..controls::MIC_INPUTS {
+        processing(ui, &p, a);
+    }
+    p
+}
+
+/// A mic input as a channel panel: gain fader with the input meter, the gain in big figures,
+/// 48V, mute, and the preamp's character switches as chips.
+fn channel_panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
+    let panel = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).css_classes(["channel"]).build();
+    panel.append(&gtk::Label::builder().label(format!("Input {}", a + 1)).xalign(0.0).css_classes(["heading-xl"]).build());
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 18);
+    let fader_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    let gain = slider(0.0, 75.0, 1.0);
+    gain.set_orientation(gtk::Orientation::Vertical);
+    gain.set_inverted(true);
+    gain.add_css_class("fader");
+    gain.add_css_class("small");
+    gain.set_size_request(-1, 250);
+    for v in [0.0, 20.0, 40.0, 60.0, 75.0] {
+        gain.add_mark(v, gtk::PositionType::Left, Some(&format!("{v:.0}")));
+    }
+    let value = gtk::Label::builder().xalign(0.0).css_classes(["value-l"]).build();
+    let (u, v) = (ui.clone(), value.clone());
+    gain.connect_value_changed(move |s| {
+        v.set_label(&format!("{:.0} dB", s.value()));
+        u.send(Ctl::Gain(a), Value::Real(s.value().round()));
+    });
+    ui.bind(Ctl::Gain(a), Binding::Scale(gain.clone()));
+    fader_row.append(&gain);
+    let m = meter_widget(ui, MeterGroup::Inputs, a as usize, a as usize, gtk::Orientation::Vertical);
+    m.set_size_request(-1, 250);
+    fader_row.append(&m);
+    row.append(&fader_row);
+
+    let side = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).hexpand(true).build();
+    side.append(&gtk::Label::builder().label("Gain").xalign(0.0).css_classes(["small-label"]).build());
+    side.append(&value);
+    side.append(&phantom(ui, a));
+    let mute = gtk::ToggleButton::with_label("Mute");
+    mute.add_css_class("key");
+    mute.add_css_class("key-s");
+    let u = ui.clone();
+    mute.connect_toggled(move |b| u.send(Ctl::InMute(a), Value::Bool(b.is_active())));
+    ui.bind(Ctl::InMute(a), Binding::Toggle(mute.clone()));
+    side.append(&mute);
+    let chips = gtk::Box::builder().spacing(6).build();
+    // GLOW, as on the hardware: HMX and LIFT together.
+    let glow = gtk::ToggleButton::builder().label("GLOW").tooltip_text("HMX and LIFT together").css_classes(["chip", "chip-l", "glow"]).build();
+    let u = ui.clone();
+    glow.connect_toggled(move |b| {
+        u.send(Ctl::Hmx(a), Value::Bool(b.is_active()));
+        u.send(Ctl::Lift(a), Value::Bool(b.is_active()));
+    });
+    ui.glow.borrow_mut().push((a, glow.clone()));
+    chips.append(&glow);
+    for (label, ctl, tip) in [
+        ("HMX", Ctl::Hmx(a), "Harmonic saturation"),
+        ("LIFT", Ctl::Lift(a), "High-frequency lift"),
+        ("HPF", Ctl::Hpf(a), "100 Hz high-pass filter"),
+    ] {
+        let b = gtk::ToggleButton::builder().label(label).tooltip_text(tip).css_classes(["chip", "chip-l", &label.to_lowercase()]).build();
+        let u = ui.clone();
+        b.connect_toggled(move |b| u.send(ctl, Value::Bool(b.is_active())));
+        ui.bind(ctl, Binding::Toggle(b.clone()));
+        chips.append(&b);
+    }
+    side.append(&chips);
+    side.append(&gtk::Label::builder().label("ORBIT").xalign(0.0).css_classes(["small-label"]).margin_top(4).build());
+    let seg = gtk::Box::builder().css_classes(["linked", "segment"]).build();
+    let mut first: Option<gtk::ToggleButton> = None;
+    let mut items = Vec::new();
+    for &(label, value) in controls::IMPEDANCES {
+        let short = label.split(' ').next().unwrap_or(label);
+        let b = gtk::ToggleButton::builder().label(short).tooltip_text(label).hexpand(true).css_classes([short.to_lowercase()]).build();
+        b.set_group(first.as_ref());
+        first.get_or_insert_with(|| b.clone());
+        let u = ui.clone();
+        b.connect_toggled(move |b| {
+            if b.is_active() {
+                u.send(Ctl::Impedance(a), Value::Int(value));
+            }
+        });
+        seg.append(&b);
+        items.push((b, value));
+    }
+    ui.bind(Ctl::Impedance(a), Binding::Segment(items));
+    side.append(&seg);
+    row.append(&side);
+    panel.append(&row);
+    let trim = adw::PreferencesGroup::new();
+    scale(ui, &trim, "Preamp trim (digital)", Ctl::Trim(a), 0.0, 15.0);
+    panel.append(&trim);
+    panel
+}
+
+/// Compressor, processing order, Record FX and EQ for any input; returns the groups added.
+fn processing(ui: &Rc<Ui>, p: &adw::PreferencesPage, a: u8) -> Vec<adw::PreferencesGroup> {
+    let g = group(p, &format!("{} compressor", controls::input_name(a)));
+    if a >= controls::MIC_INPUTS {
+        meters(ui, &g, MeterGroup::Inputs, &[("Level", a as usize)]);
+    }
+    knob(ui, &g, "Mix (0 % = off)", Ctl::CompMix(a), (0.0, 1.0, 0.01), |v| {
+        if v <= 0.0 { "off".into() } else { format!("{:.0} %", v * 100.0) }
+    });
+    knob(ui, &g, "Threshold", Ctl::CompThreshold(a), (-60.0, 0.0, 0.5), |v| format!("{v:.1} dB"));
+    combo(ui, &g, "Ratio", Ctl::CompRatio(a), controls::COMP_RATIOS);
+    knob(ui, &g, "Attack", Ctl::CompAttack(a), (3.4, 1000.0, 0.5), |v| format!("{v:.1} ms"));
+    knob(ui, &g, "Release", Ctl::CompRelease(a), (3.4, 10000.0, 1.0), |v| format!("{v:.0} ms"));
+    knob(ui, &g, "Makeup gain", Ctl::CompMakeup(a), (0.0, 12.0, 0.5), |v| format!("{v:.1} dB"));
+    combo(ui, &g, "Processing order", Ctl::DspOrder(a), controls::DSP_ORDERS);
+    switch(ui, &g, "Record FX (processing goes to the DAW too)", Ctl::RecordFx(a));
+    std::iter::once(g).chain(ui.eq.group(p, a as usize)).collect()
+}
+
+/// Processing for the optical inputs, one channel at a time.
+fn optical_page(ui: &Rc<Ui>) -> adw::PreferencesPage {
+    let p = adw::PreferencesPage::new();
+    let g = adw::PreferencesGroup::builder().title("Optical inputs").build();
+    p.add(&g);
+    let picker = adw::ComboRow::builder().use_markup(false).title("Channel").build();
+    g.add(&picker);
+    let channels: Rc<Vec<Vec<adw::PreferencesGroup>>> =
+        Rc::new((controls::MIC_INPUTS..controls::INPUTS).map(|a| processing(ui, &p, a)).collect());
+    let show = {
+        let ch = channels.clone();
+        move |sel: Option<usize>| {
+            for (i, groups) in ch.iter().enumerate() {
+                for g in groups {
+                    g.set_visible(Some(i) == sel);
+                }
+            }
+        }
+    };
+    let s = show.clone();
+    picker.connect_selected_notify(move |r| s(r.selected().try_into().ok().filter(|&i: &usize| i < 8)));
+    // Only the channels the current mode and sample rate carry (set from the device's values).
+    let (pk, grp) = (picker.clone(), g.clone());
+    *ui.optical_update.borrow_mut() = Some(Box::new(move |n: u8| {
+        let names: Vec<String> = (controls::MIC_INPUTS..controls::MIC_INPUTS + n).map(controls::input_name).collect();
+        pk.set_model(Some(&gtk::StringList::new(&names.iter().map(String::as_str).collect::<Vec<_>>())));
+        pk.set_visible(n > 0);
+        grp.set_description(Some(&match n {
+            0 => "S/PDIF doesn't work at 96 kHz and above, so no optical channels are active.".to_owned(),
+            2 => "2 optical channels at the current mode and sample rate.".to_owned(),
+            n => format!("ADAT carries {n} channels at this sample rate (8 at 44.1/48 kHz, 4 at 88.2/96 kHz, 2 above)."),
+        }));
+        show(if n > 0 { Some(pk.selected().min(u32::from(n) - 1) as usize) } else { None });
+    }));
+    p
+}
+
+
+fn device_page(ui: &Rc<Ui>) -> adw::PreferencesPage {
+    let p = adw::PreferencesPage::new();
+    let g = group(&p, "Device");
+    g.add(&ui.serial);
+    g.add(&ui.firmware);
+    combo(ui, &g, "Sample rate (via PipeWire, briefly interrupts audio)", Ctl::SampleRate, controls::SAMPLE_RATES);
+    combo(ui, &g, "Clock source", Ctl::ClockSource, controls::CLOCK_SOURCES);
+    info(ui, &g, "Optical clock", Ctl::DigitalLock, |v| if v.as_bool() { "Locked" } else { "No signal" }.to_owned());
+    info(ui, &g, "Muted (volume knob press)", Ctl::GlobalMuteActive, |v| if v.as_bool() { "Yes" } else { "No" }.to_owned());
+    let g = group(&p, "Settings");
+    combo(ui, &g, "Optical input", Ctl::OpticalInMode, controls::OPTICAL_MODES);
+    combo(ui, &g, "Front panel meters", Ctl::FrontMeterSource, controls::FRONT_METER_SOURCES);
+    combo(ui, &g, "FN button", Ctl::FnAssign, controls::FN_ASSIGNMENTS);
+    switch(ui, &g, "Volume knob press mutes", Ctl::GlobalMute);
+    meter_settings(ui, &p);
+    let g = group(&p, "idmix");
+    let hold = adw::SpinRow::builder()
+        .use_markup(false)
+        .title("48V safety: hold time (s)")
+        .subtitle("How long to hold the 48V button to turn phantom power on; 0 = a plain click")
+        .adjustment(&gtk::Adjustment::new(prefs::phantom_hold(), 0.0, 10.0, 0.1, 0.5, 0.0))
+        .digits(1)
+        .build();
+    let u = ui.clone();
+    hold.connect_value_notify(move |r| {
+        prefs::set_phantom_hold(r.value());
+        for b in u.bindings.borrow().values().flatten() {
+            if let Binding::Phantom { label, on, .. } = b {
+                label.set_label(phantom_label(on.get()));
+            }
+        }
+    });
+    g.add(&hold);
+    let row = adw::ComboRow::builder()
+        .use_markup(false)
+        .title("When settings differ on connect")
+        .model(&gtk::StringList::new(&prefs::SyncPref::ALL.map(|e| e.2)))
+        .build();
+    let current = prefs::sync();
+    row.set_selected(prefs::SyncPref::ALL.iter().position(|e| e.0 == current).unwrap_or(0) as u32);
+    row.connect_selected_notify(|r| {
+        if let Some(e) = prefs::SyncPref::ALL.get(r.selected() as usize) {
+            prefs::set_sync(e.0);
+        }
+    });
+    g.add(&row);
+    p
+}
+
+fn build(app: &adw::Application) {
+    let stack = adw::ViewStack::new();
+    let switcher = gtk::Box::builder().spacing(2).css_classes(["tabs"]).visible(false).build();
+    let status = adw::StatusPage::builder()
+        .icon_name("audio-card-symbolic")
+        .title("No iD2 MK3 connected")
+        .description("Looking for the device…")
+        .build();
+    let root = gtk::Stack::new();
+    let toasts = adw::ToastOverlay::new();
+    toasts.set_child(Some(&root));
+    root.add_named(&status, Some("status"));
+    root.add_named(&stack, Some("main"));
+
+    let (etx, erx) = async_channel::unbounded();
+    let demo = std::env::args().any(|a| a == "--demo");
+    let (tx, device_thread) = session::spawn(demo, move |e| {
+        let _ = etx.send_blocking(e);
+    });
+    let mixer = mixer::Mixer::new(tx.clone());
+    let eq = eq::Eq::new(tx.clone());
+    // On quit, let the device thread save the latest settings before the process exits.
+    let device_thread = RefCell::new(Some(device_thread));
+    let quit_tx = tx.clone();
+    let quit_mixer = mixer.clone();
+    app.connect_shutdown(move |_| {
+        // Un-solo first so the device isn't left with the Main mix soloed; then save and stop.
+        quit_mixer.prepare_quit();
+        let _ = quit_tx.send(Cmd::Quit);
+        if let Some(t) = device_thread.take() {
+            let _ = t.join();
+        }
+    });
+    let ui = Rc::new(Ui {
+        tx,
+        updating: Cell::new(false),
+        bindings: RefCell::default(),
+        meters: RefCell::default(),
+        mixer: mixer.clone(),
+        eq: eq.clone(),
+        root: root.clone(),
+        toasts: toasts.clone(),
+        status,
+        serial_no: RefCell::default(),
+        sg_selection: Cell::default(),
+        sg_results: Cell::default(),
+        sg_status: Cell::default(),
+        sg_countdown: Cell::default(),
+        sg_duration: Cell::default(),
+        sg_panel: smartgain::Panel::new(),
+        sg_gains_before: Cell::default(),
+        sync_page: adw::StatusPage::builder().icon_name("emblem-synchronizing-symbolic").title("Sync settings").build(),
+        switcher: switcher.clone(),
+        values: RefCell::default(),
+        band_status: gtk::Label::builder().css_classes(["status"]).build(),
+        monitor_lit: gtk::Label::builder().css_classes(["lit"]).build(),
+        monitor_sent: Cell::new(None),
+        lit_timer: Rc::default(),
+        shown_at: Cell::new(None),
+        optical_update: RefCell::default(),
+        glow: RefCell::default(),
+        demo: Cell::new(false),
+        banner: adw::Banner::new("Read-only: changes are not sent to the device (set IDMIX_ENABLE_WRITES=1 to allow)"),
+        serial: adw::ActionRow::builder().use_markup(false).title("Serial number").subtitle_selectable(true).build(),
+        firmware: adw::ActionRow::builder().use_markup(false).title("Firmware").build(),
+    });
+    sync_page(&ui);
+    stack.add_titled_with_icon(&monitor_page(&ui), Some("monitor"), "Monitor", "audio-speakers-symbolic");
+    let (mixer_page, reverb_slot) = ui.mixer.page(
+        &|a, b| meter_widget(&ui, MeterGroup::Inputs, a, b, gtk::Orientation::Vertical),
+        &|a, b| meter_widget(&ui, MeterGroup::Mixes, a, b, gtk::Orientation::Vertical),
+    );
+    reverb_group(&ui, &reverb_slot);
+    stack.add_titled_with_icon(&mixer_page, Some("mixer"), "Mixer", "view-continuous-symbolic");
+    stack.add_titled_with_icon(&outputs_page(&ui), Some("outputs"), "Outputs", "media-playlist-shuffle-symbolic");
+    stack.add_titled_with_icon(widen(&inputs_page(&ui), 1000), Some("inputs"), "Inputs", "audio-input-microphone-symbolic");
+    stack.add_titled_with_icon(widen(&optical_page(&ui), 1000), Some("optical"), "Optical", "network-wired-symbolic");
+    stack.add_titled_with_icon(widen(&device_page(&ui), 1000), Some("device"), "Device", "preferences-system-symbolic");
+    stack.add_titled_with_icon(&signalmap::page(&ui, &stack), Some("map"), "Signal map", "network-workgroup-symbolic");
+
+    tab_buttons(&stack, &switcher);
+    let header = adw::HeaderBar::new();
+    header.add_css_class("band");
+    header.set_show_title(false);
+    header.pack_start(&gtk::Label::builder().label("idmix").css_classes(["logo"]).build());
+    header.pack_start(&switcher);
+    header.pack_end(&ui.band_status);
+    header.pack_end(&meters_button(&ui));
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&header);
+    ui.banner.set_revealed(!session::writes_enabled());
+    view.add_top_bar(&ui.banner);
+    // Without an iD2, offer the simulated one.
+    let demo = gtk::Button::builder().label("Try the demo").halign(gtk::Align::Center).css_classes(["pill", "suggested-action"]).build();
+    let tx = ui.tx.clone();
+    demo.connect_clicked(move |_| {
+        let _ = tx.send(Cmd::Demo);
+    });
+    ui.status.set_child(Some(&demo));
+    let overlay = gtk::Overlay::new();
+    overlay.set_child(Some(&toasts));
+    overlay.add_overlay(&ui.sg_panel.root);
+    view.set_content(Some(&overlay));
+    wire_smartgain_panel(&ui);
+    let css = gtk::CssProvider::new();
+    css.load_from_string(include_str!("style.css"));
+    if let Some(display) = gtk::gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+    let window = adw::ApplicationWindow::builder()
+        .application(app)
+        .title("idmix")
+        .default_width(720)
+        .default_height(760)
+        .content(&view)
+        .build();
+    // Added, not set: setting css-classes would drop GTK's own window classes (background).
+    window.add_css_class("idmix");
+    window.present();
+
+    glib::spawn_future_local(async move {
+        while let Ok(e) = erx.recv().await {
+            ui.apply(e);
+        }
+    });
+}
+
+/// Text tabs for the band: the current page gets the red dot.
+fn tab_buttons(stack: &adw::ViewStack, bar: &gtk::Box) {
+    let pages = stack.pages();
+    let mut first: Option<gtk::ToggleButton> = None;
+    let mut buttons = Vec::new();
+    for i in 0..pages.n_items() {
+        let Some(page) = pages.item(i).and_downcast::<adw::ViewStackPage>() else { continue };
+        let (Some(name), Some(title)) = (page.name(), page.title()) else { continue };
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+        let dot = gtk::Box::builder().css_classes(["dot"]).valign(gtk::Align::Center).build();
+        content.append(&dot);
+        content.append(&gtk::Label::new(Some(&title)));
+        let b = gtk::ToggleButton::builder().child(&content).build();
+        b.set_group(first.as_ref());
+        first.get_or_insert_with(|| b.clone());
+        let st = stack.clone();
+        let n = name.clone();
+        b.connect_toggled(move |b| {
+            if b.is_active() {
+                st.set_visible_child_name(&n);
+            }
+        });
+        bar.append(&b);
+        buttons.push((name, b));
+    }
+    let sync = move |st: &adw::ViewStack| {
+        let current = st.visible_child_name();
+        for (n, b) in &buttons {
+            if Some(n) == current.as_ref() {
+                b.set_active(true);
+            }
+        }
+    };
+    sync(stack);
+    stack.connect_visible_child_name_notify(sync);
+}
+
+fn wire_smartgain_panel(ui: &Rc<Ui>) {
+    let p = &ui.sg_panel;
+    let u = ui.clone();
+    p.stop.connect_clicked(move |_| {
+        // Mark the run as ended here, so the status change doesn't show results.
+        u.sg_status.set(0);
+        u.sg_panel.hide();
+        let _ = u.tx.send(Cmd::Set(Ctl::SgTrigger, Value::Int(controls::SG_STOP)));
+    });
+    let u = ui.clone();
+    p.keep.connect_clicked(move |_| u.sg_panel.hide());
+    let u = ui.clone();
+    p.undo.connect_clicked(move |_| {
+        u.sg_panel.hide();
+        let _ = u.tx.send(Cmd::Set(Ctl::SgTrigger, Value::Int(controls::SG_RESTORE)));
+    });
+    let u = ui.clone();
+    p.retry_failed.connect_clicked(move |_| u.run_smartgain(u.smartgain_failed()));
+    let u = ui.clone();
+    p.retry_all.connect_clicked(move |_| u.run_smartgain(u.sg_selection.get()));
+}
+
+/// idmix's typeface, Onest (SIL OFL 1.1, `fonts/OFL.txt`), shipped inside the binary.
+const FONT: &[u8] = include_bytes!("../fonts/Onest-wght.ttf");
+
+#[link(name = "fontconfig")]
+unsafe extern "C" {
+    fn FcConfigAppFontAddFile(config: *mut std::ffi::c_void, file: *const std::ffi::c_char) -> std::ffi::c_int;
+}
+
+/// Makes Onest available to this process only: fontconfig needs a file, so the embedded font is
+/// written to the cache directory once. Must run before GTK starts. Without it idmix falls back
+/// to the next family in the stylesheet.
+fn register_font() {
+    let dir = std::env::var_os("XDG_CACHE_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))
+        .map(|c| c.join("idmix"));
+    let Some(dir) = dir else { return };
+    let path = dir.join("Onest-wght.ttf");
+    let stale = std::fs::metadata(&path).map(|m| m.len()).ok() != Some(FONT.len() as u64);
+    if stale && let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, FONT)) {
+        eprintln!("idmix: couldn't install the font: {e}");
+        return;
+    }
+    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else { return };
+    // SAFETY: a null config means the current default; the path is a valid C string for the call.
+    if unsafe { FcConfigAppFontAddFile(std::ptr::null_mut(), c.as_ptr()) } == 0 {
+        eprintln!("idmix: fontconfig didn't accept {}", path.display());
+    }
+}
+
+fn main() -> glib::ExitCode {
+    register_font();
+    let app = adw::Application::builder().application_id(APP_ID).build();
+    app.connect_activate(build);
+    // `--demo` is ours (read in `build`); GApplication would reject it as unknown.
+    let args: Vec<String> = std::env::args().filter(|a| a != "--demo").collect();
+    app.run_with_args(&args)
+}
+

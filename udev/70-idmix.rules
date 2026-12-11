@@ -1,0 +1,3 @@
+# Give the logged-in user access to Audient iD MK3 interfaces (needed by idmix).
+# Must sort before 73-seat-late.rules so systemd-logind applies the uaccess tag.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2708", ATTR{idProduct}=="0015", TAG+="uaccess"

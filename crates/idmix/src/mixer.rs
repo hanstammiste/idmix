@@ -1,0 +1,892 @@
+//! Editable monitor mixer (Main, Mix A, Mix B).
+//!
+//! The device stores only two send coefficients per input and mix (left/right gain, dB).
+//! idmix keeps the user-facing state (level, pan, mute, solo, stereo link, names) and
+//! compiles it into those coefficients. Coefficients changed outside idmix are decoded back
+//! into strips; echoes of our own writes are recognised and ignored. The user-facing state is
+//! saved per device in `~/.config/idmix/<serial>.mixer` and adopted on connect wherever it
+//! still matches the device.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
+
+use adw::prelude::*;
+use gtk::glib;
+use idmix_core::controls::{self, Ctl, FLOOR_DB, MIXER_INPUTS, MIXER_PAIRS, MIX_NAMES, Value};
+use idmix_core::session::Cmd;
+
+/// Monitor mixes with faders: Main, Mix A, Mix B.
+const MIXES: usize = 3;
+/// The reverb send bus. Its sends follow the Main mix pan (the docs: "the send is post-pan").
+const REVERB: usize = 3;
+/// Inputs that can feed the reverb (everything except the reverb return itself).
+const REVERB_INPUTS: usize = 16;
+const INPUTS: usize = MIXER_INPUTS as usize;
+const PAIRS: usize = INPUTS / 2;
+/// Solo exists in the Main mix only.
+const MAIN: usize = 0;
+/// Fader range from the iD2 documentation.
+const FADER_MAX: f64 = 6.0;
+/// How long a written value counts as ours when it comes back from the device.
+const ECHO_WINDOW: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Copy, PartialEq)]
+struct Strip {
+    level: f64,
+    pan: f64,
+    muted: bool,
+}
+
+const OFF: Strip = Strip { level: FLOOR_DB, pan: 0.0, muted: false };
+
+/// One channel strip: name, optional link/pan/mute/solo, a tapered fader with its meter, the value.
+struct StripW {
+    root: gtk::Box,
+    name: gtk::Label,
+    sub: gtk::Label,
+    link: Option<gtk::ToggleButton>,
+    pan: Option<gtk::Scale>,
+    mute: Option<gtk::ToggleButton>,
+    solo: Option<gtk::ToggleButton>,
+    fader: gtk::Scale,
+    value: gtk::Label,
+}
+
+/// A pair in one mix: one stereo strip, or two mono strips when unlinked.
+struct PairW {
+    stereo: StripW,
+    members: [StripW; 2],
+}
+
+#[derive(Clone)]
+struct State {
+    /// Main, Mix A, Mix B and the reverb send bus.
+    strips: [[Strip; INPUTS]; MIXES + 1],
+    /// Main-mix solo per input.
+    solo: [bool; INPUTS],
+    linked: [bool; PAIRS],
+    /// Custom pair names; empty = default.
+    names: [String; PAIRS],
+}
+
+pub struct Mixer {
+    tx: Sender<Cmd>,
+    state: RefCell<State>,
+    /// Last coefficient read from the device, per send / master channel.
+    coeffs: RefCell<HashMap<Ctl, f64>>,
+    /// Values written in the last couple of seconds; their late echoes are not outside changes.
+    recent: RefCell<HashMap<Ctl, Vec<(Instant, f64)>>>,
+    /// Strips per fader mix, and the reverb-send strips.
+    pairs: RefCell<Vec<Vec<PairW>>>,
+    reverb_rows: RefCell<Vec<PairW>>,
+    masters: RefCell<Vec<gtk::Scale>>,
+    /// Set while widgets are updated from state, so their signals don't write.
+    updating: Cell<bool>,
+    /// Active optical channels; Dig pairs beyond them carry nothing and are hidden.
+    optical: Cell<u8>,
+    /// Where the state is saved; None until a device is connected and its state adopted.
+    file: RefCell<Option<PathBuf>>,
+    dirty: Cell<bool>,
+}
+
+/// A vertical console fader over `taper` positions.
+fn fader() -> gtk::Scale {
+    let s = crate::slider(0.0, 100.0, 0.5);
+    s.set_orientation(gtk::Orientation::Vertical);
+    s.set_inverted(true);
+    s.add_css_class("fader");
+    s.add_css_class("small");
+    s.set_size_request(-1, 240);
+    s
+}
+
+fn pan_text(v: f64) -> String {
+    match v.round() as i32 {
+        0 => "C".into(),
+        p if p < 0 => format!("L{}", -p),
+        p => format!("R{p}"),
+    }
+}
+
+fn pan_scale() -> gtk::Scale {
+    let s = crate::slider(-64.0, 64.0, 1.0);
+    s.set_size_request(72, -1);
+    s.add_mark(0.0, gtk::PositionType::Bottom, None);
+    s.set_tooltip_text(Some("Pan"));
+    s
+}
+
+fn toggle(label: &str, tooltip: &str, class: &str) -> gtk::ToggleButton {
+    let b = gtk::ToggleButton::with_label(label);
+    b.set_tooltip_text(Some(tooltip));
+    b.add_css_class(class);
+    b
+}
+
+fn quantise(db: f64) -> f64 {
+    (db.max(FLOOR_DB) * 256.0).round() / 256.0
+}
+
+impl State {
+    /// The two coefficients (dB, quantised like the device) a strip compiles to.
+    fn compile(&self, mix: usize, input: usize) -> (f64, f64) {
+        let mut s = self.strips[mix][input];
+        if mix == REVERB {
+            if input >= REVERB_INPUTS || s.muted {
+                return (FLOOR_DB, FLOOR_DB);
+            }
+            s.pan = self.strips[MAIN][input].pan;
+        }
+        let soloed_out = mix == MAIN && self.solo.iter().any(|&x| x) && !self.solo[input];
+        if s.muted || soloed_out {
+            return (FLOOR_DB, FLOOR_DB);
+        }
+        let (l, r) = controls::send_coeffs(s.level, s.pan);
+        (quantise(l), quantise(r))
+    }
+
+    fn pair_name(&self, q: usize) -> String {
+        if self.names[q].is_empty() { MIXER_PAIRS[q].to_owned() } else { self.names[q].clone() }
+    }
+
+    fn channel_name(&self, input: usize) -> String {
+        let q = input / 2;
+        if !self.names[q].is_empty() {
+            return format!("{} {}", self.names[q], if input.is_multiple_of(2) { "L" } else { "R" });
+        }
+        match input {
+            0 | 1 => format!("Mic {}", input + 1),
+            2..=9 => format!("Dig {}", input - 1),
+            10..=15 => format!("Computer {}", input - 9),
+            16 => "Reverb L".into(),
+            _ => "Reverb R".into(),
+        }
+    }
+
+    /// Text format, one item per line:
+    /// `strip <mix> <input> <level> <pan> <muted>`, `solo <input>`, `link <pair> <0|1>`, `name <pair> <text>`.
+    fn to_text(&self) -> String {
+        let mut out = String::new();
+        for (m, mix) in self.strips.iter().enumerate() {
+            for (i, s) in mix.iter().enumerate() {
+                let _ = writeln!(out, "strip {m} {i} {} {} {}", s.level, s.pan, u8::from(s.muted));
+            }
+        }
+        for (i, _) in self.solo.iter().enumerate().filter(|(_, on)| **on) {
+            let _ = writeln!(out, "solo {i}");
+        }
+        for (q, &l) in self.linked.iter().enumerate() {
+            let _ = writeln!(out, "link {q} {}", u8::from(l));
+        }
+        for (q, n) in self.names.iter().enumerate().filter(|(_, n)| !n.is_empty()) {
+            let _ = writeln!(out, "name {q} {n}");
+        }
+        out
+    }
+
+    /// Applies a saved file on top of `self`; unknown or malformed lines are skipped.
+    fn read_text(&mut self, text: &str) {
+        self.solo = [false; INPUTS];
+        for line in text.lines() {
+            let mut f = line.splitn(3, ' ');
+            match (f.next(), f.next(), f.next()) {
+                (Some("strip"), Some(m), Some(rest)) => {
+                    let mut r = rest.split(' ');
+                    let parsed = (|| {
+                        let (m, i): (usize, usize) = (m.parse().ok()?, r.next()?.parse().ok()?);
+                        let s = Strip {
+                            level: r.next()?.parse().ok()?,
+                            pan: r.next()?.parse().ok()?,
+                            muted: r.next()? == "1",
+                        };
+                        Some((m, i, s))
+                    })();
+                    if let Some((m, i, s)) = parsed.filter(|(m, i, _)| *m <= REVERB && *i < INPUTS) {
+                        self.strips[m][i] = s;
+                    }
+                }
+                (Some("solo"), Some(i), None) => {
+                    if let Some(i) = i.parse::<usize>().ok().filter(|&i| i < INPUTS) {
+                        self.solo[i] = true;
+                    }
+                }
+                (Some("link"), Some(q), Some(v)) => {
+                    if let Some(q) = q.parse::<usize>().ok().filter(|&q| q < PAIRS) {
+                        self.linked[q] = v == "1";
+                    }
+                }
+                (Some("name"), Some(q), Some(n)) => {
+                    if let Some(q) = q.parse::<usize>().ok().filter(|&q| q < PAIRS) {
+                        self.names[q] = n.trim().to_owned();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Mixer {
+    pub fn new(tx: Sender<Cmd>) -> Rc<Self> {
+        let me = Rc::new(Self {
+            tx,
+            state: RefCell::new(State {
+                strips: [[OFF; INPUTS]; MIXES + 1],
+                solo: [false; INPUTS],
+                linked: [true; PAIRS],
+                names: Default::default(),
+            }),
+            coeffs: RefCell::default(),
+            recent: RefCell::default(),
+            pairs: RefCell::default(),
+            reverb_rows: RefCell::default(),
+            masters: RefCell::default(),
+            updating: Cell::new(false),
+            optical: Cell::new(8),
+            file: RefCell::default(),
+            dirty: Cell::new(false),
+        });
+        // Save at most once a second; fader drags change the state many times per second.
+        let weak = Rc::downgrade(&me);
+        glib::timeout_add_seconds_local(1, move || match weak.upgrade() {
+            Some(m) => {
+                m.save_if_dirty();
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
+        });
+        me
+    }
+
+    fn coeff(&self, ctl: Ctl) -> f64 {
+        self.coeffs.borrow().get(&ctl).copied().unwrap_or(FLOOR_DB)
+    }
+
+    fn send(&self, ctl: Ctl, db: f64) {
+        self.recent.borrow_mut().entry(ctl).or_default().push((Instant::now(), quantise(db)));
+        let _ = self.tx.send(Cmd::Set(ctl, Value::Real(db)));
+    }
+
+    /// Whether `db` is an echo of something idmix wrote recently.
+    fn is_recent_write(&self, ctl: Ctl, db: f64) -> bool {
+        let mut recent = self.recent.borrow_mut();
+        let Some(v) = recent.get_mut(&ctl) else { return false };
+        v.retain(|(t, _)| t.elapsed() < ECHO_WINDOW);
+        v.iter().any(|(_, w)| (w - db).abs() < 0.01)
+    }
+
+    /// Writes one input's two coefficients for `mix`.
+    fn write_input(&self, mix: usize, input: usize) {
+        let (l, r) = self.state.borrow().compile(mix, input);
+        let (mix, input) = (mix as u8, input as u8);
+        self.send(Ctl::Send { mix, input, right: false }, l);
+        self.send(Ctl::Send { mix, input, right: true }, r);
+    }
+
+    fn device_matches(&self, st: &State, mix: usize, input: usize) -> bool {
+        let (l, r) = st.compile(mix, input);
+        let side = |right| self.coeff(Ctl::Send { mix: mix as u8, input: input as u8, right });
+        (side(false) - l).abs() < 0.01 && (side(true) - r).abs() < 0.01
+    }
+
+    /// A coefficient read from the device (initial read, front panel, other software, or our echo).
+    /// For the signal map: each pair's name and what it sends into Main, Mix A, Mix B and the
+    /// reverb (the loudest of its two channels after pan, mute and solo; `None` when silent).
+    pub fn routing(&self) -> Vec<(String, [Option<f64>; MIXES + 1])> {
+        let st = self.state.borrow();
+        (0..PAIRS)
+            .map(|q| {
+                let level = std::array::from_fn(|m| {
+                    let (a, b) = (st.compile(m, 2 * q), st.compile(m, 2 * q + 1));
+                    let top = a.0.max(a.1).max(b.0).max(b.1);
+                    (top > FLOOR_DB).then_some(top)
+                });
+                (st.pair_name(q), level)
+            })
+            .collect()
+    }
+
+    pub fn on_value(&self, ctl: Ctl, db: f64) {
+        self.coeffs.borrow_mut().insert(ctl, db);
+        match ctl {
+            Ctl::Send { mix, input, right }
+                if (mix as usize) < MIXES || (mix as usize == REVERB && (input as usize) < REVERB_INPUTS) =>
+            {
+                let (m, i) = (mix as usize, input as usize);
+                // Our own writes come back (read-back and change queue): if the value is what
+                // the current state compiles to, nothing changed and mute/solo/level are kept.
+                let (l, r) = self.state.borrow().compile(m, i);
+                if ((if right { r } else { l }) - db).abs() < 0.01 || self.is_recent_write(ctl, db) {
+                    return;
+                }
+                self.adopt_device(m, i);
+                self.refresh_pair(i / 2);
+                self.dirty.set(true);
+            }
+            Ctl::MixMaster(_) => self.refresh_masters(),
+            _ => {}
+        }
+    }
+
+    /// Replaces a strip with what the device's coefficients decode to (an outside change).
+    fn adopt_device(&self, m: usize, i: usize) {
+        let side = |right| self.coeff(Ctl::Send { mix: m as u8, input: i as u8, right });
+        let (level, pan) = controls::send_from_coeffs(side(false), side(true));
+        let mut st = self.state.borrow_mut();
+        st.strips[m][i] = Strip { level: level.unwrap_or(FLOOR_DB), pan, muted: false };
+        if m == MAIN && st.solo.iter().any(|&x| x) {
+            // The device no longer reflects our solo; drop it rather than guess.
+            st.solo = [false; INPUTS];
+        }
+        let q = i / 2;
+        let linked = Self::looks_linked(&st, q);
+        st.linked[q] = linked;
+        if linked {
+            // Off channels decode as centre: give linked pairs their stereo pans.
+            for mix in st.strips[..MIXES].iter_mut() {
+                mix[2 * q].pan = -64.0;
+                mix[2 * q + 1].pan = 64.0;
+            }
+        }
+    }
+
+    /// A pair reads as stereo when every mix holds it hard left/right at one level (or off).
+    fn looks_linked(st: &State, q: usize) -> bool {
+        st.strips[..MIXES].iter().all(|m| {
+            let (a, b) = (m[2 * q], m[2 * q + 1]);
+            let off = |s: Strip| s.level <= FLOOR_DB;
+            (off(a) && off(b)) || (a.pan == -64.0 && b.pan == 64.0 && (a.level - b.level).abs() < 0.01)
+        })
+    }
+
+    /// Called once the device's values are all read: adopts the saved state for `serial`
+    /// wherever it agrees with the device, and starts saving to that file.
+    pub fn attach(&self, serial: &str) {
+        let Some(dir) = idmix_core::state::config_dir() else { return };
+        let name: String = serial.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+        let path = dir.join(format!("{name}.mixer"));
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            let mut saved = self.state.borrow().clone();
+            saved.read_text(&text);
+            let main_ok = (0..INPUTS).all(|i| self.device_matches(&saved, MAIN, i));
+            if !main_ok {
+                // The device doesn't show the saved solo (changed elsewhere): drop the solo,
+                // then compare the strips as unsoloed.
+                saved.solo = [false; INPUTS];
+            }
+            let mut st = self.state.borrow().clone();
+            for m in 0..=REVERB {
+                for i in 0..INPUTS {
+                    if (m == REVERB && i >= REVERB_INPUTS) || !self.device_matches(&saved, m, i) {
+                        continue;
+                    }
+                    st.strips[m][i] = saved.strips[m][i];
+                }
+            }
+            st.solo = saved.solo;
+            st.names = saved.names;
+            for q in 0..PAIRS {
+                // Unlinked is only a view; linked must match the device's hard left/right.
+                st.linked[q] = saved.linked[q] && Self::looks_linked(&st, q);
+            }
+            *self.state.borrow_mut() = st;
+        }
+        *self.file.borrow_mut() = Some(path);
+        for q in 0..PAIRS {
+            self.refresh_pair(q);
+        }
+    }
+
+    pub fn save_if_dirty(&self) {
+        if !self.dirty.get() {
+            return;
+        }
+        let Some(path) = self.file.borrow().clone() else { return };
+        let text = self.state.borrow().to_text();
+        let tmp = path.with_extension("tmp");
+        let r = std::fs::create_dir_all(path.parent().expect("file has a parent"))
+            .and_then(|()| std::fs::write(&tmp, text))
+            .and_then(|()| std::fs::rename(&tmp, &path));
+        match r {
+            Ok(()) => self.dirty.set(false),
+            Err(e) => eprintln!("idmix: saving the mixer failed: {e}"),
+        }
+    }
+
+    /// The device went away: save and stop saving until the next `attach`.
+    pub fn detach(&self) {
+        self.save_if_dirty();
+        *self.file.borrow_mut() = None;
+    }
+
+    /// Before quitting: un-solo (so the device isn't left with the Main mix soloed) and save.
+    pub fn prepare_quit(&self) {
+        if self.state.borrow().solo.iter().any(|&x| x) {
+            self.state.borrow_mut().solo = [false; INPUTS];
+            for i in 0..INPUTS {
+                self.write_input(MAIN, i);
+            }
+            self.dirty.set(true);
+        }
+        self.save_if_dirty();
+    }
+
+    fn refresh_pair(&self, q: usize) {
+        let pairs = self.pairs.borrow();
+        if pairs.is_empty() {
+            return;
+        }
+        self.updating.set(true);
+        let st = self.state.borrow();
+        let linked = st.linked[q];
+        // Pairs 1..=4 are Dig 1–2 … Dig 7–8.
+        let present = !(1..=4).contains(&q) || 2 * (q - 1) < usize::from(self.optical.get());
+        let renamed = !st.names[q].is_empty();
+        let show = |w: &StripW, s: Strip, name: String, sub: String, solo: bool| {
+            w.name.set_label(&name);
+            w.sub.set_label(&sub);
+            w.fader.set_value(crate::taper::pos(s.level, FADER_MAX));
+            w.value.set_label(&crate::taper::text(s.level, 1));
+            if let Some(l) = &w.link {
+                l.set_active(linked);
+            }
+            if let Some(p) = &w.pan {
+                p.set_value(s.pan);
+            }
+            if let Some(m) = &w.mute {
+                m.set_active(s.muted);
+            }
+            if let Some(b) = &w.solo {
+                b.set_active(solo);
+            }
+        };
+        let reverb = self.reverb_rows.borrow();
+        let boards = pairs.iter().map(|p| &p[q]).enumerate().chain(reverb.get(q).map(|p| (REVERB, p)));
+        for (mix, w) in boards {
+            let (a, b) = (st.strips[mix][2 * q], st.strips[mix][2 * q + 1]);
+            w.stereo.root.set_visible(linked && present);
+            let sub = if renamed { MIXER_PAIRS[q].to_owned() } else { "stereo".to_owned() };
+            show(&w.stereo, a, st.pair_name(q), sub, st.solo[2 * q]);
+            for (side, (m, s)) in w.members.iter().zip([a, b]).enumerate() {
+                let input = 2 * q + side;
+                m.root.set_visible(!linked && present);
+                show(m, s, st.channel_name(input), pan_text(s.pan), st.solo[input]);
+            }
+        }
+        drop(st);
+        self.updating.set(false);
+    }
+
+    pub fn set_optical(&self, n: u8) {
+        if self.optical.replace(n) != n {
+            self.refresh_all();
+        }
+    }
+
+    fn refresh_all(&self) {
+        for q in 0..PAIRS {
+            self.refresh_pair(q);
+        }
+    }
+
+    fn refresh_masters(&self) {
+        self.updating.set(true);
+        for (mix, s) in self.masters.borrow().iter().enumerate() {
+            s.set_value(crate::taper::pos(self.coeff(Ctl::MixMaster(2 * mix as u8)), 0.0));
+        }
+        self.updating.set(false);
+    }
+
+    fn set_link(&self, q: usize, on: bool) {
+        self.state.borrow_mut().linked[q] = on;
+        if on {
+            // Stereo: left member hard left, right member hard right, sharing level and mute.
+            for mix in 0..MIXES {
+                {
+                    let mut st = self.state.borrow_mut();
+                    let a = st.strips[mix][2 * q];
+                    st.strips[mix][2 * q] = Strip { pan: -64.0, ..a };
+                    st.strips[mix][2 * q + 1] = Strip { pan: 64.0, ..a };
+                    let solo = st.solo[2 * q];
+                    st.solo[2 * q + 1] = solo;
+                }
+                self.write_input(mix, 2 * q);
+                self.write_input(mix, 2 * q + 1);
+            }
+            if 2 * q < REVERB_INPUTS {
+                // The reverb sends follow the new pans; a linked pair shares one send level.
+                {
+                    let mut st = self.state.borrow_mut();
+                    let a = st.strips[REVERB][2 * q];
+                    st.strips[REVERB][2 * q + 1] = a;
+                }
+                self.write_input(REVERB, 2 * q);
+                self.write_input(REVERB, 2 * q + 1);
+            }
+        }
+        self.dirty.set(true);
+        self.refresh_pair(q);
+    }
+
+    fn edit(&self, mix: usize, input: usize, f: impl Fn(&mut Strip)) {
+        if self.updating.get() {
+            return;
+        }
+        f(&mut self.state.borrow_mut().strips[mix][input]);
+        self.write_input(mix, input);
+        if mix == MAIN && input < REVERB_INPUTS {
+            // Post-pan reverb send: it follows the Main pan.
+            self.write_input(REVERB, input);
+        }
+        self.dirty.set(true);
+    }
+
+    /// Solo changes which Main inputs are audible, so every Main input is rewritten.
+    fn set_solo(&self, inputs: &[usize], on: bool) {
+        if self.updating.get() {
+            return;
+        }
+        for &i in inputs {
+            self.state.borrow_mut().solo[i] = on;
+        }
+        for i in 0..INPUTS {
+            self.write_input(MAIN, i);
+        }
+        self.dirty.set(true);
+        self.refresh_all();
+    }
+
+    fn rename(&self, q: usize, name: &str) {
+        self.state.borrow_mut().names[q] = name.trim().replace('\n', " ");
+        self.dirty.set(true);
+        self.refresh_pair(q);
+    }
+
+    /// Double-clicking a strip's name renames its pair (in every mix); empty restores the default.
+    fn renamable(self: &Rc<Self>, q: usize, name: &gtk::Label) {
+        let entry = gtk::Entry::builder().placeholder_text(MIXER_PAIRS[q]).build();
+        let pop = gtk::Popover::builder().child(&entry).build();
+        pop.set_parent(name);
+        let (me, p) = (self.clone(), pop.clone());
+        entry.connect_activate(move |e| {
+            me.rename(q, &e.text());
+            p.popdown();
+        });
+        let click = gtk::GestureClick::new();
+        let (me, e) = (self.clone(), entry.clone());
+        click.connect_pressed(move |_, n, _, _| {
+            if n == 2 {
+                e.set_text(&me.state.borrow().names[q]);
+                pop.popup();
+            }
+        });
+        name.add_controller(click);
+        name.set_tooltip_text(Some("Double-click to rename"));
+    }
+
+    /// One strip. `inputs` are the channels it drives (both for a stereo strip); `pan` only for
+    /// mono strips; mute/solo only in fader mixes (solo only in Main); `link` on the stereo
+    /// strip and the left member.
+    #[allow(clippy::too_many_arguments)]
+    fn strip(
+        self: &Rc<Self>,
+        mix: usize,
+        q: usize,
+        inputs: &'static [usize],
+        meter: gtk::DrawingArea,
+        with_pan: bool,
+        with_link: bool,
+    ) -> StripW {
+        let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).hexpand(true).css_classes(["strip"]).build();
+        let name = gtk::Label::builder().css_classes(["name"]).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(12).build();
+        let sub = gtk::Label::builder().css_classes(["sub"]).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(13).build();
+        self.renamable(q, &name);
+        root.append(&name);
+        root.append(&sub);
+        let link = with_link.then(|| toggle("Stereo", "Stereo pair (applies to every mix)", "chip"));
+        if let Some(l) = &link {
+            l.set_halign(gtk::Align::Center);
+            root.append(l);
+            let me = self.clone();
+            l.connect_toggled(move |b| {
+                if !me.updating.get() {
+                    me.set_link(q, b.is_active());
+                }
+            });
+        }
+        // Every strip has a pan row so all strips line up; stereo strips keep it as an empty slot.
+        let slot = pan_scale();
+        slot.set_halign(gtk::Align::Center);
+        root.append(&slot);
+        if !with_pan {
+            slot.set_opacity(0.0);
+            slot.set_can_target(false);
+            slot.set_can_focus(false);
+        }
+        let pan = with_pan.then_some(slot);
+        if let Some(p) = &pan {
+            let (me, input, s) = (self.clone(), inputs[0], sub.clone());
+            p.connect_value_changed(move |p| {
+                let v = p.value().round();
+                s.set_label(&pan_text(v));
+                me.edit(mix, input, |st| st.pan = v);
+            });
+        }
+        let ms = gtk::Box::builder().spacing(6).halign(gtk::Align::Center).css_classes(["ms"]).build();
+        let mute = (mix != REVERB).then(|| toggle("M", "Mute", "mute"));
+        let solo = (mix == MAIN).then(|| toggle("S", "Solo in the Main mix", "solo"));
+        if let Some(m) = &mute {
+            ms.append(m);
+            let me = self.clone();
+            m.connect_toggled(move |b| {
+                let on = b.is_active();
+                for &i in inputs {
+                    me.edit(mix, i, |st| st.muted = on);
+                }
+            });
+        }
+        if let Some(b) = &solo {
+            ms.append(b);
+            let me = self.clone();
+            b.connect_toggled(move |b| me.set_solo(inputs, b.is_active()));
+        }
+        if mute.is_some() {
+            root.append(&ms);
+        }
+        // Every strip's fader sits at the same baseline (the master has no link or M/S rows).
+        let row = gtk::Box::builder().spacing(4).halign(gtk::Align::Center).vexpand(true).valign(gtk::Align::End).build();
+        let f = fader();
+        meter.set_size_request(-1, 240);
+        meter.set_valign(gtk::Align::Fill);
+        row.append(&f);
+        row.append(&meter);
+        root.append(&row);
+        let value = gtk::Label::builder().css_classes(["value"]).build();
+        root.append(&value);
+        let (me, v) = (self.clone(), value.clone());
+        f.connect_value_changed(move |f| {
+            let db = quantise(crate::taper::db(f.value(), FADER_MAX));
+            v.set_label(&crate::taper::text(db, 1));
+            // A stereo strip is hard left / hard right at one level.
+            match inputs {
+                [l, r] if mix != REVERB => {
+                    me.edit(mix, *l, |st| (st.level, st.pan) = (db, -64.0));
+                    me.edit(mix, *r, |st| (st.level, st.pan) = (db, 64.0));
+                }
+                _ => {
+                    for &i in inputs {
+                        me.edit(mix, i, |st| st.level = db);
+                    }
+                }
+            }
+        });
+        StripW { root, name, sub, link, pan, mute, solo, fader: f, value }
+    }
+
+    /// A pair's strips in one mix, appended to `board`.
+    fn pair(self: &Rc<Self>, mix: usize, q: usize, board: &gtk::Box, meter: &dyn Fn(usize, usize) -> gtk::DrawingArea) -> PairW {
+        // `inputs` slices must live as long as the closures; pairs are fixed, so leak-free statics.
+        static BOTH: [[usize; 2]; PAIRS] = {
+            let mut a = [[0; 2]; PAIRS];
+            let mut q = 0;
+            while q < PAIRS {
+                a[q] = [2 * q, 2 * q + 1];
+                q += 1;
+            }
+            a
+        };
+        static ONE: [usize; INPUTS] = {
+            let mut a = [0; INPUTS];
+            let mut i = 0;
+            while i < INPUTS {
+                a[i] = i;
+                i += 1;
+            }
+            a
+        };
+        let fader_mix = mix != REVERB;
+        let stereo = self.strip(mix, q, &BOTH[q], meter(2 * q, 2 * q + 1), false, fader_mix);
+        board.append(&stereo.root);
+        let members = [0, 1].map(|side| {
+            let i = 2 * q + side;
+            let w = self.strip(mix, q, std::slice::from_ref(&ONE[i]), meter(i, i), fader_mix, fader_mix);
+            board.append(&w.root);
+            w
+        });
+        PairW { stereo, members }
+    }
+
+    /// The master strip of a fader mix (Main's isn't adjustable, as in the vendor app).
+    fn master(self: &Rc<Self>, mix: usize, board: &gtk::Box, mix_meter: &dyn Fn(usize, usize) -> gtk::DrawingArea) {
+        let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).css_classes(["strip", "master"]).build();
+        root.append(&gtk::Label::builder().label(["Main", "Mix A", "Mix B"][mix]).css_classes(["name"]).build());
+        root.append(&gtk::Label::builder().label("master").css_classes(["sub"]).build());
+        let row = gtk::Box::builder().spacing(4).halign(gtk::Align::Center).vexpand(true).valign(gtk::Align::End).build();
+        let f = fader();
+        f.set_sensitive(mix != MAIN);
+        row.append(&f);
+        for side in 0..2 {
+            let m = mix_meter(2 * mix + side, 2 * mix + side);
+            m.set_size_request(-1, 240);
+            row.append(&m);
+        }
+        root.append(&row);
+        let value = gtk::Label::builder().css_classes(["value"]).build();
+        root.append(&value);
+        let (me, v) = (self.clone(), value.clone());
+        f.connect_value_changed(move |f| {
+            let db = quantise(crate::taper::db(f.value(), 0.0));
+            v.set_label(&crate::taper::text(db, 1));
+            if !me.updating.get() {
+                me.send(Ctl::MixMaster(2 * mix as u8), db);
+                me.send(Ctl::MixMaster(2 * mix as u8 + 1), db);
+            }
+        });
+        board.append(&root);
+        self.masters.borrow_mut().push(f);
+    }
+
+    /// Builds the mixer page: every mix (and the reverb sends) as a board of strips, stacked in
+    /// one scrolling page, with a rail of large buttons on the right that jump to each board.
+    /// Returns the page and a box for the Comfort Reverb settings under the reverb board.
+    pub fn page(
+        self: &Rc<Self>,
+        meter: &dyn Fn(usize, usize) -> gtk::DrawingArea,
+        mix_meter: &dyn Fn(usize, usize) -> gtk::DrawingArea,
+    ) -> (gtk::Box, gtk::Box) {
+        let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(28).margin_top(20).margin_bottom(28).build();
+        let scroll = gtk::ScrolledWindow::builder().child(&content).hexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
+        let rail = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).margin_top(20).margin_end(20).margin_start(12).css_classes(["mixrail"]).build();
+        let classes = ["line-main", "line-a", "line-b", "line-reverb"];
+        let reverb_settings = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_top(12).build();
+        let mut all_pairs = Vec::new();
+        let mut sections: Vec<(gtk::Box, gtk::ToggleButton)> = Vec::new();
+        let mut group: Option<gtk::ToggleButton> = None;
+        for m in 0..=REVERB {
+            let name = if m == REVERB { "Reverb sends" } else { MIX_NAMES[m] };
+            let section = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).margin_start(28).build();
+            let head = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            head.append(&gtk::Box::builder().css_classes([classes[m], "swatch", "swatch-l"]).valign(gtk::Align::Center).build());
+            head.append(&gtk::Label::builder().label(name).css_classes(["heading-xl"]).build());
+            if m == MAIN {
+                head.append(&gtk::Label::builder().label("Double-click a name to rename · S solos within Main").hexpand(true).xalign(1.0).css_classes(["dim-label-s"]).build());
+            }
+            section.append(&head);
+            let board = gtk::Box::builder().css_classes(["board", ["board-main", "board-a", "board-b", "board-reverb"][m]]).build();
+            let n = if m == REVERB { REVERB_INPUTS / 2 } else { PAIRS };
+            let pairs: Vec<PairW> = (0..n).map(|q| self.pair(m, q, &board, meter)).collect();
+            if m == REVERB {
+                *self.reverb_rows.borrow_mut() = pairs;
+            } else {
+                self.master(m, &board, mix_meter);
+                all_pairs.push(pairs);
+            }
+            // Wide boards scroll sideways on their own; the page scrolls vertically.
+            // Strips share the width; no sideways scrolling.
+            board.set_homogeneous(true);
+            section.append(&board);
+            if m == REVERB {
+                section.append(&gtk::Label::builder()
+                    .label("How much of each channel feeds the Comfort Reverb; the send follows the channel's Main Mix pan.")
+                    .xalign(0.0).wrap(true).css_classes(["dim-label-s"]).build());
+                section.append(&reverb_settings);
+            }
+            content.append(&section);
+
+            let label = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            label.append(&gtk::Box::builder().css_classes([classes[m], "swatch", "swatch-l"]).valign(gtk::Align::Center).build());
+            label.append(&gtk::Label::new(Some(name)));
+            let b = gtk::ToggleButton::builder().child(&label).css_classes(["railbutton"]).build();
+            b.set_group(group.as_ref());
+            group.get_or_insert_with(|| b.clone());
+            let (sc, sec, ct) = (scroll.clone(), section.clone(), content.clone());
+            b.connect_clicked(move |_| {
+                if let Some(p) = sec.compute_point(&ct, &gtk::graphene::Point::new(0.0, 0.0)) {
+                    sc.vadjustment().set_value(f64::from(p.y()) - 12.0);
+                }
+            });
+            rail.append(&b);
+            sections.push((section, b));
+        }
+        // Light the rail button of the board at the top of the view.
+        let ct = content.clone();
+        scroll.vadjustment().connect_value_changed(move |adj| {
+            let top = adj.value() + 40.0;
+            let current = sections
+                .iter()
+                .rev()
+                .find(|(sec, _)| sec.compute_point(&ct, &gtk::graphene::Point::new(0.0, 0.0)).is_some_and(|p| f64::from(p.y()) <= top))
+                .or(sections.first());
+            if let Some((_, b)) = current {
+                b.set_active(true);
+            }
+        });
+        if let Some(b) = &group {
+            b.set_active(true);
+        }
+        let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        body.append(&scroll);
+        body.append(&rail);
+        *self.pairs.borrow_mut() = all_pairs;
+        self.refresh_all();
+        self.refresh_masters();
+        (body, reverb_settings)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state() -> State {
+        State { strips: [[OFF; INPUTS]; MIXES + 1], solo: [false; INPUTS], linked: [true; PAIRS], names: Default::default() }
+    }
+
+    #[test]
+    fn saved_text_round_trips() {
+        let mut s = state();
+        s.strips[1][3] = Strip { level: -12.5, pan: 17.0, muted: true };
+        s.solo[10] = true;
+        s.linked[2] = false;
+        s.names[5] = "Spotify & Discord".into();
+        let mut back = state();
+        back.read_text(&s.to_text());
+        assert!(back.strips == s.strips && back.solo == s.solo && back.linked == s.linked && back.names == s.names);
+    }
+
+    #[test]
+    fn reverb_send_follows_main_pan() {
+        let mut s = state();
+        s.strips[MAIN][10] = Strip { level: 0.0, pan: -64.0, muted: false };
+        s.strips[REVERB][10] = Strip { level: -10.0, pan: 0.0, muted: false };
+        // Hard left in Main means the reverb send is hard left too.
+        assert_eq!(s.compile(REVERB, 10), (-10.0, FLOOR_DB));
+        // Main mute or solo don't touch the reverb send; the reverb return has no send.
+        s.strips[MAIN][10].muted = true;
+        assert_eq!(s.compile(REVERB, 10), (-10.0, FLOOR_DB));
+        assert_eq!(s.compile(REVERB, 16), (FLOOR_DB, FLOOR_DB));
+    }
+
+    #[test]
+    fn mute_and_solo_silence_without_losing_level() {
+        let mut s = state();
+        s.strips[MAIN][10] = Strip { level: 0.0, pan: -64.0, muted: false };
+        s.strips[MAIN][2] = Strip { level: 0.0, pan: -64.0, muted: false };
+        assert_eq!(s.compile(MAIN, 10).0, 0.0);
+        // Soloing input 2 silences input 10 in Main only.
+        s.solo[2] = true;
+        assert_eq!(s.compile(MAIN, 10), (FLOOR_DB, FLOOR_DB));
+        assert_eq!(s.compile(MAIN, 2).0, 0.0);
+        s.strips[1][10] = Strip { level: -6.0, pan: -64.0, muted: false };
+        assert_eq!(s.compile(1, 10).0, -6.0);
+        // Mute silences but keeps the level for unmute.
+        s.strips[1][10].muted = true;
+        assert_eq!(s.compile(1, 10), (FLOOR_DB, FLOOR_DB));
+        assert_eq!(s.strips[1][10].level, -6.0);
+    }
+}
