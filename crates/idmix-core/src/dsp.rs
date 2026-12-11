@@ -158,38 +158,46 @@ pub fn apf_record(kind: FilterType, phase_deg: f64) -> [u8; 8] {
     [kind.id(), 0, f[0], f[1], 0, 0, q[0], q[1]]
 }
 
-pub fn apf_payloads(kind: FilterType, phase_deg: f64, polarity_inverted: bool) -> Vec<[u8; 32]> {
-    assert!(matches!(kind, FilterType::Bypass | FilterType::AllPass1 | FilterType::AllPass2));
-    assert!(phase_deg.is_finite());
+/// Variable-phase (slot 1) coefficients at `fs`, before the iD2's output-mix scaling.
+pub fn apf_coeffs(kind: FilterType, phase_deg: f64, polarity_inverted: bool, fs: f64) -> [f64; 6] {
     let x = (phase_deg / 180.0).clamp(0.0, 1.0);
     let taper = if x <= 0.5 { 1.7 * x } else { 0.3 * (x - 0.5) + 0.85 };
     let resistance = (1.0 - taper) * 100000.0 + 1000.0;
-    PREAMP_RATES.into_iter().map(|fs| {
-        // Tuned to the RC network's corner frequency f = 1/(2*pi*R*C) (as displayed by the
-        // vendor app), g = tan(pi*f/fs). Taking the decompiled writer literally (no 2*pi) put the
-        // filter above Nyquist near phase 180 and made it unstable on hardware.
-        let f = apf_frequency(kind, resistance);
-        let g = (PI * f / f64::from(fs)).tan();
-        let mut coeffs = match kind {
-            FilterType::AllPass1 => coefficients([1.0, -2.0, -2.0], g, 2.0),
-            FilterType::AllPass2 => {
-                let k = 3.0 / SQRT_2;
-                coefficients([1.0, -2.0 * k, 0.0], g, k)
-            }
-            _ => BYPASS,
-        };
-        if polarity_inverted {
-            for value in &mut coeffs[..3] {
-                *value = -*value;
-            }
+    // Tuned to the RC network's corner frequency f = 1/(2*pi*R*C) (as displayed by the
+    // vendor app), g = tan(pi*f/fs). Taking the decompiled writer literally (no 2*pi) put the
+    // filter above Nyquist near phase 180 and made it unstable on hardware.
+    let g = (PI * apf_frequency(kind, resistance) / fs).tan();
+    let mut coeffs = match kind {
+        FilterType::AllPass1 => coefficients([1.0, -2.0, -2.0], g, 2.0),
+        FilterType::AllPass2 => {
+            let k = 3.0 / SQRT_2;
+            coefficients([1.0, -2.0 * k, 0.0], g, k)
         }
-        payload(1, fs, coeffs, 0.25)
-    }).collect()
+        _ => BYPASS,
+    };
+    if polarity_inverted {
+        for value in &mut coeffs[..3] {
+            *value = -*value;
+        }
+    }
+    coeffs
+}
+
+pub fn apf_payloads(kind: FilterType, phase_deg: f64, polarity_inverted: bool) -> Vec<[u8; 32]> {
+    assert!(matches!(kind, FilterType::Bypass | FilterType::AllPass1 | FilterType::AllPass2));
+    assert!(phase_deg.is_finite());
+    PREAMP_RATES.into_iter().map(|fs| payload(1, fs, apf_coeffs(kind, phase_deg, polarity_inverted, f64::from(fs)), 0.25)).collect()
 }
 
 /// Linear magnitude response of SVF coefficients at `freq` (the digital transfer of the
 /// two-state update, using all six coefficients); e.g. for drawing an EQ curve.
 pub fn magnitude(c: [f64; 6], freq: f64, fs: f64) -> f64 {
+    response(c, freq, fs).0
+}
+
+/// Magnitude (linear) and phase (radians) of SVF coefficients at `freq`: H(z) = N(z⁻¹)/D(z⁻¹)
+/// evaluated on the unit circle, from the same two-state update as [`magnitude`].
+pub fn response(c: [f64; 6], freq: f64, fs: f64) -> (f64, f64) {
     let [m0, m1, m2, a1, a2, a3] = c;
     let (a, b, c, d) = (2.0 * a1 - 1.0, -2.0 * a2, 2.0 * a2, 1.0 - 2.0 * a3);
     let (u, v) = (2.0 * a2, 2.0 * a3);
@@ -198,10 +206,11 @@ pub fn magnitude(c: [f64; 6], freq: f64, fs: f64) -> f64 {
     let det = a * d - b * c;
     let numerator = [r, -r * trace + p * u + q * v, r * det + p * (b * v - d * u) + q * (c * u - a * v)];
     let w = 2.0 * PI * freq / fs;
-    let norm = |[x, y, z]: [f64; 3]| {
-        (x + y * w.cos() + z * (2.0 * w).cos()).hypot(y * w.sin() + z * (2.0 * w).sin())
-    };
-    norm(numerator) / norm([1.0, -trace, det])
+    // x + y·e^(−jω) + z·e^(−2jω) as (real, imaginary).
+    let eval = |[x, y, z]: [f64; 3]| (x + y * w.cos() + z * (2.0 * w).cos(), -(y * w.sin() + z * (2.0 * w).sin()));
+    let (nr, ni) = eval(numerator);
+    let (dr, di) = eval([1.0, -trace, det]);
+    (nr.hypot(ni) / dr.hypot(di), ni.atan2(nr) - di.atan2(dr))
 }
 
 #[cfg(test)]
@@ -313,6 +322,19 @@ mod tests {
             assert_eq!(*bytes, payload(0, fs, svf(&b, f64::from(fs)), 0.5));
             assert_eq!(word(bytes, 2), 0x20000000);
         }
+    }
+
+    #[test]
+    fn all_pass_phase_runs_through_minus_180_at_its_corner() {
+        // A second-order all-pass is −180° at its centre frequency, ~0° far below, ~−360° far above.
+        let band = Band { kind: FilterType::AllPass2, freq: 1000.0, gain_db: 0.0, q: 0.707 };
+        let c = svf(&band, 48000.0);
+        let deg = |f: f64| {
+            let p = response(c, f, 48000.0).1.to_degrees();
+            (p + 360.0).rem_euclid(360.0) - 360.0
+        };
+        assert!((deg(1000.0) + 180.0).abs() < 1.0, "{}", deg(1000.0));
+        assert!(deg(20.0) > -20.0 || deg(20.0) < -340.0, "{}", deg(20.0));
     }
 
     #[test]

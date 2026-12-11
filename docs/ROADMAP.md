@@ -37,7 +37,18 @@
    iD Control) rather than sliders. Do this before or with the design pass.
 8. **Next: variable phase and polarity** (slot 1 all-pass; `dsp::apf_payloads` ready, untested
    on hardware). Then processing for the optical inputs.
-9. **Packaging**: README screenshots, AUR package, then Flathub. Publish to GitHub only after explicit OK.
+9. **Packaging**: README screenshots, AUR package, then Flathub. (Published: github.com/hanstammiste/idmix; the full dev history stays on the local branch `history-private`.)
+
+## Next session
+- Inputs as visual controls, continued: phase panel with a phase-response curve (`dsp::response`
+  and `dsp::apf_coeffs` are ready), EQ graph above its bands, processing order / Record FX as
+  compact controls; compressor curve is done (`dynamics.rs`).
+- Optical and Device pages: real layouts (they only have the new styling).
+- Signal map: hide Dig rows the optical mode/rate doesn't carry (the mixer and Optical page do).
+- Other MK3 models (iD1, iD2+, iD4, iD8…): a per-model device table (USB IDs, channel counts,
+  features) from the research; label them untested.
+- Design review (impeccable finish reviewer) after Stelf's feedback; then README screenshots.
+- Display note: the author's 4K screen runs at 1.25 scaling (3072×1728 logical); check layouts there.
 
 ## Goal: parity with iD Control, clean-room
 Everything iD Control does for the iD2, implemented from scratch: no Audient code, binaries,

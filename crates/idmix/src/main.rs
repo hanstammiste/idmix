@@ -1,5 +1,6 @@
 //! idmix: control panel for Audient iD MK3 interfaces.
 
+mod dynamics;
 mod eq;
 mod meter;
 mod mixer;
@@ -66,6 +67,9 @@ struct Ui {
     optical_update: RefCell<Option<OpticalUpdate>>,
     /// GLOW chips per mic input: lit while both HMX and LIFT are on.
     glow: RefCell<Vec<(u8, gtk::ToggleButton)>>,
+    /// Compressor curves per input, and the latest input levels for their live dot.
+    comp_graphs: RefCell<Vec<(u8, gtk::DrawingArea)>>,
+    input_levels: RefCell<Vec<f64>>,
     /// Running against the simulated iD2.
     demo: Cell<bool>,
     banner: adw::Banner,
@@ -152,6 +156,11 @@ impl Ui {
                 if matches!(ctl, Ctl::OpticalInMode | Ctl::SampleRate) {
                     self.follow_optical();
                 }
+                if let Ctl::CompThreshold(a) | Ctl::CompRatio(a) | Ctl::CompMakeup(a) | Ctl::CompMix(a) = ctl {
+                    for (_, g) in self.comp_graphs.borrow().iter().filter(|(i, _)| *i == a) {
+                        g.queue_draw();
+                    }
+                }
                 if let Ctl::Hmx(a) | Ctl::Lift(a) = ctl {
                     let v = self.values.borrow();
                     let both = [Ctl::Hmx(a), Ctl::Lift(a)].iter().all(|c| v.get(c).is_some_and(|x| x.as_bool()));
@@ -197,6 +206,10 @@ impl Ui {
                 self.updating.set(false);
             }
             Event::Meters { inputs, mixes, outputs } => {
+                self.input_levels.borrow_mut().clone_from(&inputs);
+                for (_, g) in self.comp_graphs.borrow().iter().filter(|(_, g)| g.is_mapped()) {
+                    g.queue_draw();
+                }
                 for (group, first, last, bar) in self.meters.borrow().iter() {
                     let src = match group {
                         MeterGroup::Inputs => &inputs,
@@ -1104,14 +1117,7 @@ fn processing(ui: &Rc<Ui>, p: &adw::PreferencesPage, a: u8) -> Vec<adw::Preferen
     if a >= controls::MIC_INPUTS {
         meters(ui, &g, MeterGroup::Inputs, &[("Level", a as usize)]);
     }
-    knob(ui, &g, "Mix (0 % = off)", Ctl::CompMix(a), (0.0, 1.0, 0.01), |v| {
-        if v <= 0.0 { "off".into() } else { format!("{:.0} %", v * 100.0) }
-    });
-    knob(ui, &g, "Threshold", Ctl::CompThreshold(a), (-60.0, 0.0, 0.5), |v| format!("{v:.1} dB"));
-    combo(ui, &g, "Ratio", Ctl::CompRatio(a), controls::COMP_RATIOS);
-    knob(ui, &g, "Attack", Ctl::CompAttack(a), (3.4, 1000.0, 0.5), |v| format!("{v:.1} ms"));
-    knob(ui, &g, "Release", Ctl::CompRelease(a), (3.4, 10000.0, 1.0), |v| format!("{v:.0} ms"));
-    knob(ui, &g, "Makeup gain", Ctl::CompMakeup(a), (0.0, 12.0, 0.5), |v| format!("{v:.1} dB"));
+    g.add(&dynamics::panel(ui, a));
     combo(ui, &g, "Processing order", Ctl::DspOrder(a), controls::DSP_ORDERS);
     switch(ui, &g, "Record FX (processing goes to the DAW too)", Ctl::RecordFx(a));
     std::iter::once(g).chain(ui.eq.group(p, a as usize)).collect()
@@ -1265,6 +1271,8 @@ fn build(app: &adw::Application) {
         shown_at: Cell::new(None),
         optical_update: RefCell::default(),
         glow: RefCell::default(),
+        comp_graphs: RefCell::default(),
+        input_levels: RefCell::default(),
         demo: Cell::new(false),
         banner: adw::Banner::new("Read-only: changes are not sent to the device (set IDMIX_ENABLE_WRITES=1 to allow)"),
         serial: adw::ActionRow::builder().use_markup(false).title("Serial number").subtitle_selectable(true).build(),
