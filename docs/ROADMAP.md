@@ -40,11 +40,12 @@
 9. **Packaging**: README screenshots, AUR package, then Flathub. (Published: github.com/hanstammiste/idmix; the full dev history stays on the local branch `history-private`.)
 
 ## Next session
-- Inputs as visual controls, continued: phase panel with a phase-response curve (`dsp::response`
-  and `dsp::apf_coeffs` are ready), EQ graph above its bands, processing order / Record FX as
-  compact controls; compressor curve is done (`dynamics.rs`).
-- Optical and Device pages: real layouts (they only have the new styling).
-- Signal map: hide Dig rows the optical mode/rate doesn't carry (the mixer and Optical page do).
+- Console page (Inputs / Outputs / Monitor rows, TotalMix-style) is the first version for Stelf's
+  feedback: extend the rows as the owner asks; Loopback has routing only (no fader/mute exists).
+- EQ redesigned in the FabFilter Pro-Q 4 style (dark graph, range selector, per-band enable,
+  right-click menu, type-in band editor, phase panel with response curve); gain is now ±12 dB
+  (GitHub issue 1), untested on the device. Maybe later: piano strip under the graph.
+- Signal map: hide Dig rows the optical mode/rate doesn't carry (the Console does).
 - Other MK3 models (iD1, iD2+, iD4, iD8…): a per-model device table (USB IDs, channel counts,
   features) from the research; label them untested.
 - Design review (impeccable finish reviewer) after Stelf's feedback; then README screenshots.
@@ -64,7 +65,7 @@ used only to learn the protocol. Checklist against the documentation sections:
   the 2nd-harmonic phase by ~180°, phase 90° shifts it +27…36° (predicted +34°), level unchanged.
   Note: the decompiled coefficient formula, taken literally, tunes the filter 2π too high and
   was unstable at phase 180 on hardware; idmix uses the displayed RC corner frequency instead.
-- [x] Inputs: processing for the optical inputs (Optical tab: compressor, order, Record FX, 4-band
+- [x] Inputs: processing for the optical inputs (Console, per Dig strip: compressor, order, Record FX, 4-band
   EQ for Dig 1–8; writes verified on the device, untested with an optical signal)
 - [x] Settings: FN assignment, global mute, optical mode, front meters, clock source, sample rate
 - [x] Settings: Volume Recall (switch; on connect idmix restores its saved monitor level, up or

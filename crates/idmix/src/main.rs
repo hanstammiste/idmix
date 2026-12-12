@@ -21,7 +21,7 @@ use idmix_core::session::{self, Cmd, Event, SyncChoice};
 
 const APP_ID: &str = "io.github.idmix";
 
-/// Rebuilds the Optical page for a number of active optical channels.
+/// Shows the optical strips carried by the current mode and rate.
 type OpticalUpdate = Box<dyn Fn(u8)>;
 
 enum Binding {
@@ -63,7 +63,7 @@ struct Ui {
     lit_timer: Rc<RefCell<Option<glib::SourceId>>>,
     /// When the controls appeared; changes in the first moments are the initial read.
     shown_at: Cell<Option<std::time::Instant>>,
-    /// Rebuilds the Optical page's channel list for this many active optical channels.
+    /// Updates the Console's optical strips for this many active optical channels.
     optical_update: RefCell<Option<OpticalUpdate>>,
     /// GLOW chips per mic input: lit while both HMX and LIFT are on.
     glow: RefCell<Vec<(u8, gtk::ToggleButton)>>,
@@ -817,7 +817,7 @@ fn output_fader(ui: &Rc<Ui>, title: &str, outputs: &'static [u8], meters: &[usiz
     f.set_inverted(true);
     f.add_css_class("fader");
     f.add_css_class("small");
-    f.set_size_request(-1, 262);
+    f.set_size_request(-1, 140);
     let (u, v) = (ui.clone(), value.clone());
     f.connect_value_changed(move |s| {
         let db = fader_db(s.value()).round();
@@ -830,7 +830,7 @@ fn output_fader(ui: &Rc<Ui>, title: &str, outputs: &'static [u8], meters: &[usiz
     row.append(&f);
     for &i in meters {
         let m = meter_widget(ui, MeterGroup::Outputs, i, i, gtk::Orientation::Vertical);
-        m.set_size_request(-1, 262);
+        m.set_content_height(140);
         row.append(&m);
     }
     col.append(&row);
@@ -848,27 +848,20 @@ fn output_fader(ui: &Rc<Ui>, title: &str, outputs: &'static [u8], meters: &[usiz
     col
 }
 
-/// The page opened most: the monitor level as one big number, Mute and Dim as keys, the output
-/// meters, then the less frequent settings.
-fn monitor_page(ui: &Rc<Ui>) -> gtk::ScrolledWindow {
-    let body = gtk::Box::new(gtk::Orientation::Vertical, 28);
-    body.set_margin_top(24);
-    body.set_margin_bottom(24);
-    body.set_margin_start(28);
-    body.set_margin_end(28);
-    let top = gtk::Box::new(gtk::Orientation::Horizontal, 32);
+fn monitor_row(ui: &Rc<Ui>) -> gtk::Box {
+    let top = gtk::Box::new(gtk::Orientation::Horizontal, 24);
 
     // A console-style fader with a dB scale, beside the level as one big number and the keys.
-    let left = gtk::Box::new(gtk::Orientation::Horizontal, 28);
+    let left = gtk::Box::new(gtk::Orientation::Horizontal, 16);
     left.set_hexpand(true);
     let fader = slider(0.0, 100.0, 0.5);
     fader.set_orientation(gtk::Orientation::Vertical);
     fader.set_inverted(true);
     fader.add_css_class("fader");
-    fader.set_size_request(-1, 320);
+    fader.set_size_request(-1, 150);
     fader.set_vexpand(false);
     left.set_valign(gtk::Align::Start);
-    for (v, l) in [(0.0, "0"), (-10.0, "\u{2212}10"), (-20.0, "\u{2212}20"), (-30.0, "\u{2212}30"), (-40.0, "\u{2212}40"), (-60.0, "\u{2212}60"), (-128.0, "\u{2212}\u{221e}")] {
+    for (v, l) in [(0.0, "0"), (-20.0, "\u{2212}20"), (-40.0, "\u{2212}40"), (-128.0, "\u{2212}\u{221e}")] {
         fader.add_mark(fader_pos(v), gtk::PositionType::Left, Some(l));
     }
     let info = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -888,7 +881,7 @@ fn monitor_page(ui: &Rc<Ui>) -> gtk::ScrolledWindow {
         u.send(Ctl::MonitorVolume, Value::Real(db));
     });
     ui.bind(Ctl::MonitorVolume, Binding::Fader(fader.clone()));
-    let keys = gtk::Box::builder().spacing(12).homogeneous(true).margin_top(16).valign(gtk::Align::End).vexpand(true).build();
+    let keys = gtk::Box::builder().spacing(8).homogeneous(true).valign(gtk::Align::End).vexpand(true).build();
     keys.append(&key(ui, "Mute", Ctl::MonitorMute));
     keys.append(&key(ui, "Dim", Ctl::Dim));
     for w in [title.upcast_ref::<gtk::Widget>(), number.upcast_ref(), ui.monitor_lit.upcast_ref(), keys.upcast_ref()] {
@@ -898,7 +891,7 @@ fn monitor_page(ui: &Rc<Ui>) -> gtk::ScrolledWindow {
     fader_row.append(&fader);
     for i in 0..2 {
         let m = meter_widget(ui, MeterGroup::Outputs, i, i, gtk::Orientation::Vertical);
-        m.set_size_request(-1, 320);
+        m.set_content_height(150);
         fader_row.append(&m);
     }
     left.append(&fader_row);
@@ -907,67 +900,63 @@ fn monitor_page(ui: &Rc<Ui>) -> gtk::ScrolledWindow {
     left.set_vexpand(false);
     top.set_vexpand(false);
 
-    let phones = output_fader(ui, "Phones", &[4], &[4, 5]);
-    let alt = output_fader(ui, "ALT", &[2, 3], &[2, 3]);
     top.append(&left);
-    top.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-    top.append(&phones);
-    top.append(&alt);
-    body.append(&top);
-
-    let g = adw::PreferencesGroup::builder().title("Listening").build();
-    body.append(&g);
+    let listening = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).hexpand(true).build();
+    let g = group_in(&listening, "Listening");
     combo(ui, &g, "Source", Ctl::MonitorSource, controls::MONITOR_SOURCES);
-    scale(ui, &g, "Dim amount", Ctl::DimAmount, -12.0, 0.0);
-    switch(ui, &g, "Reference level", Ctl::Reference);
-    switch(ui, &g, "Volume recall (restore the last monitor level when the iD2 connects)", Ctl::VolumeRecall);
-    let p = body.clone();
-    let g = group_in(&p, "Talkback");
-    combo(ui, &g, "Source", Ctl::TalkbackSource, controls::TALKBACK_SOURCES);
-    switch(ui, &g, "Talk (sends the source to the headphones, dims the monitors)", Ctl::TalkbackOn);
-    let g = group_in(&p, "Mono");
-    switch(ui, &g, "Mono", Ctl::Mono);
-    combo(ui, &g, "Mono channel", Ctl::MonoChannel, controls::MONO_CHANNELS);
-    switch(ui, &g, "Mid/side", Ctl::MidSide);
-    let clamp = adw::Clamp::builder().maximum_size(1000).child(&body).build();
-    gtk::ScrolledWindow::builder().child(&clamp).hscrollbar_policy(gtk::PolicyType::Never).build()
-}
-
-/// Every destination as a column: its source, then its level faders with meters and mutes.
-fn outputs_page(ui: &Rc<Ui>) -> gtk::ScrolledWindow {
-    let cols = gtk::Box::builder().spacing(28).homogeneous(true).margin_top(20).margin_bottom(24).margin_start(28).margin_end(28).build();
-    let column = |title: &str, sub: &str, pair: u8| {
-        let col = gtk::Box::new(gtk::Orientation::Vertical, 12);
-        col.append(&gtk::Label::builder().label(title).xalign(0.0).css_classes(["heading-xl"]).build());
-        col.append(&gtk::Label::builder().label(sub).xalign(0.0).css_classes(["dim-label-s"]).build());
-        let g = adw::PreferencesGroup::new();
-        route(ui, &g, "Source", pair);
-        col.append(&g);
-        col
-    };
-    let faders = |a: gtk::Box, b: Option<gtk::Box>| {
-        let row = gtk::Box::builder().spacing(18).margin_top(8).build();
-        row.append(&a);
-        if let Some(b) = b {
-            row.append(&b);
-        }
-        row
-    };
-    let main = column("Main", "outputs 1\u{2013}2 \u{b7} speakers", 0);
-    main.append(&faders(output_fader(ui, "Left", &[0], &[0]), Some(output_fader(ui, "Right", &[1], &[1]))));
-    let alt = column("ALT", "outputs 3\u{2013}4", 1);
-    alt.append(&faders(output_fader(ui, "Left", &[2], &[2]), Some(output_fader(ui, "Right", &[3], &[3]))));
-    let phones = column("Phones", "headphones \u{b7} outputs 5\u{2013}6", 2);
-    phones.append(&faders(output_fader(ui, "Level", &[4], &[4, 5]), None));
-    let loopback = column("Loopback", "to the computer as inputs 11\u{2013}12", 3);
-    for c in [&main, &alt, &phones, &loopback] {
-        cols.append(c);
+    let toggles = gtk::Box::builder().spacing(6).homogeneous(true).build();
+    for (name, ctl) in [("Reference", Ctl::Reference), ("Talk", Ctl::TalkbackOn), ("Mono", Ctl::Mono)] {
+        let b = key(ui, name, ctl);
+        b.add_css_class("key-s");
+        toggles.append(&b);
     }
-    let clamp = adw::Clamp::builder().maximum_size(1200).child(&cols).build();
-    gtk::ScrolledWindow::builder().child(&clamp).hscrollbar_policy(gtk::PolicyType::Never).build()
+    listening.append(&toggles);
+    top.append(&listening);
+
+    let settings = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).width_request(440).build();
+    let g = group_in(&settings, "Listening");
+    scale(ui, &g, "Dim amount", Ctl::DimAmount, -12.0, 0.0);
+    switch(ui, &g, "Volume recall", Ctl::VolumeRecall);
+    let g = group_in(&settings, "Talkback");
+    combo(ui, &g, "Source", Ctl::TalkbackSource, controls::TALKBACK_SOURCES);
+    let g = group_in(&settings, "Mono");
+    combo(ui, &g, "Channel", Ctl::MonoChannel, controls::MONO_CHANNELS);
+    switch(ui, &g, "Mid/side", Ctl::MidSide);
+    let popover = gtk::Popover::builder().child(&settings).build();
+    top.append(&gtk::MenuButton::builder().label("Monitor settings").popover(&popover).valign(gtk::Align::Start).build());
+    top
 }
 
-fn inputs_page(ui: &Rc<Ui>) -> adw::PreferencesPage {
+fn outputs_row(ui: &Rc<Ui>) -> gtk::Box {
+    let cols = gtk::Box::builder().spacing(16).build();
+    for (pair, title) in ["Main", "ALT", "Phones", "Loopback"].iter().enumerate() {
+        let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).hexpand(true).css_classes(["console-output"]).build();
+        let g = adw::PreferencesGroup::new();
+        route(ui, &g, title, pair as u8);
+        col.append(&g);
+        let faders = gtk::Box::builder().spacing(12).homogeneous(true).build();
+        match pair {
+            0 => {
+                faders.append(&output_fader(ui, "Left", &[0], &[0]));
+                faders.append(&output_fader(ui, "Right", &[1], &[1]));
+            }
+            1 => {
+                faders.append(&output_fader(ui, "Left", &[2], &[2]));
+                faders.append(&output_fader(ui, "Right", &[3], &[3]));
+            }
+            2 => faders.append(&output_fader(ui, "Level", &[4], &[4, 5])),
+            _ => {
+                col.append(&gtk::Label::builder().label("To computer\ninputs 11–12").xalign(0.0).css_classes(["dim-label-s"]).build());
+                col.append(&gtk::Label::builder().label("Level follows source").xalign(0.0).css_classes(["dim-label-s"]).build());
+            }
+        }
+        col.append(&faders);
+        cols.append(&col);
+    }
+    cols
+}
+
+fn smartgain_settings(ui: &Rc<Ui>) -> adw::PreferencesPage {
     let p = adw::PreferencesPage::new();
     let g = adw::PreferencesGroup::builder()
         .title("Smartgain")
@@ -1005,39 +994,29 @@ fn inputs_page(ui: &Rc<Ui>) -> adw::PreferencesPage {
             controls::SG_RESULTS.get(v.as_int() as usize).copied().unwrap_or("?").to_owned()
         });
     }
-    let panels = gtk::Box::builder().spacing(24).homogeneous(true).margin_top(8).build();
-    for a in 0..controls::MIC_INPUTS {
-        panels.append(&channel_panel(ui, a));
-    }
-    let holder = adw::PreferencesGroup::new();
-    holder.add(&panels);
-    // Channels first: they're what you touch; Smartgain follows.
-    p.remove(&g);
-    p.add(&holder);
-    p.add(&g);
-    for a in 0..controls::MIC_INPUTS {
-        processing(ui, &p, a);
-    }
     p
 }
 
 /// A mic input as a channel panel: gain fader with the input meter, the gain in big figures,
 /// 48V, mute, and the preamp's character switches as chips.
-fn channel_panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
-    let panel = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).css_classes(["channel"]).build();
-    panel.append(&gtk::Label::builder().label(format!("Input {}", a + 1)).xalign(0.0).css_classes(["heading-xl"]).build());
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 18);
+fn channel_panel(ui: &Rc<Ui>, a: u8, detail: &gtk::Stack) -> gtk::Box {
+    let panel = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).hexpand(false).css_classes(["channel", "strip"]).build();
+    let heading = gtk::Box::builder().spacing(8).build();
+    heading.append(&gtk::Label::builder().label(format!("Input {}", a + 1)).xalign(0.0).hexpand(true).css_classes(["heading-l"]).build());
+    heading.append(&detail_button(detail, &format!("input-{a}"), "Processing"));
+    panel.append(&heading);
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let fader_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     let gain = slider(0.0, 75.0, 1.0);
     gain.set_orientation(gtk::Orientation::Vertical);
     gain.set_inverted(true);
     gain.add_css_class("fader");
     gain.add_css_class("small");
-    gain.set_size_request(-1, 250);
+    gain.set_size_request(-1, 140);
     for v in [0.0, 20.0, 40.0, 60.0, 75.0] {
         gain.add_mark(v, gtk::PositionType::Left, Some(&format!("{v:.0}")));
     }
-    let value = gtk::Label::builder().xalign(0.0).css_classes(["value-l"]).build();
+    let value = gtk::Label::builder().label("0 dB").xalign(0.0).css_classes(["value-l"]).build();
     let (u, v) = (ui.clone(), value.clone());
     gain.connect_value_changed(move |s| {
         v.set_label(&format!("{:.0} dB", s.value()));
@@ -1046,12 +1025,11 @@ fn channel_panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
     ui.bind(Ctl::Gain(a), Binding::Scale(gain.clone()));
     fader_row.append(&gain);
     let m = meter_widget(ui, MeterGroup::Inputs, a as usize, a as usize, gtk::Orientation::Vertical);
-    m.set_size_request(-1, 250);
+    m.set_content_height(140);
     fader_row.append(&m);
     row.append(&fader_row);
 
-    let side = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).hexpand(true).build();
-    side.append(&gtk::Label::builder().label("Gain").xalign(0.0).css_classes(["small-label"]).build());
+    let side = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).hexpand(true).build();
     side.append(&value);
     side.append(&phantom(ui, a));
     let mute = gtk::ToggleButton::with_label("Mute");
@@ -1061,7 +1039,7 @@ fn channel_panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
     mute.connect_toggled(move |b| u.send(Ctl::InMute(a), Value::Bool(b.is_active())));
     ui.bind(Ctl::InMute(a), Binding::Toggle(mute.clone()));
     side.append(&mute);
-    let chips = gtk::Box::builder().spacing(6).build();
+    let chips = gtk::Box::builder().spacing(4).build();
     // GLOW, as on the hardware: HMX and LIFT together.
     let glow = gtk::ToggleButton::builder().label("GLOW").tooltip_text("HMX and LIFT together").css_classes(["chip", "chip-l", "glow"]).build();
     let u = ui.clone();
@@ -1082,9 +1060,8 @@ fn channel_panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
         ui.bind(ctl, Binding::Toggle(b.clone()));
         chips.append(&b);
     }
-    side.append(&chips);
-    side.append(&gtk::Label::builder().label("ORBIT").xalign(0.0).css_classes(["small-label"]).margin_top(4).build());
-    let seg = gtk::Box::builder().css_classes(["linked", "segment"]).build();
+    panel.append(&chips);
+    let seg = gtk::Box::builder().tooltip_text("ORBIT preamp impedance").css_classes(["linked", "segment"]).build();
     let mut first: Option<gtk::ToggleButton> = None;
     let mut items = Vec::new();
     for &(label, value) in controls::IMPEDANCES {
@@ -1102,62 +1079,122 @@ fn channel_panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
         items.push((b, value));
     }
     ui.bind(Ctl::Impedance(a), Binding::Segment(items));
-    side.append(&seg);
     row.append(&side);
     panel.append(&row);
+    panel.append(&seg);
     let trim = adw::PreferencesGroup::new();
-    scale(ui, &trim, "Preamp trim (digital)", Ctl::Trim(a), 0.0, 15.0);
+    trim.set_tooltip_text(Some("Digital preamp trim"));
+    scale(ui, &trim, "Trim", Ctl::Trim(a), 0.0, 15.0);
     panel.append(&trim);
     panel
 }
 
-/// Compressor, processing order, Record FX and EQ for any input; returns the groups added.
-fn processing(ui: &Rc<Ui>, p: &adw::PreferencesPage, a: u8) -> Vec<adw::PreferencesGroup> {
-    let g = group(p, &format!("{} compressor", controls::input_name(a)));
-    if a >= controls::MIC_INPUTS {
-        meters(ui, &g, MeterGroup::Inputs, &[("Level", a as usize)]);
-    }
-    g.add(&dynamics::panel(ui, a));
-    combo(ui, &g, "Processing order", Ctl::DspOrder(a), controls::DSP_ORDERS);
-    switch(ui, &g, "Record FX (processing goes to the DAW too)", Ctl::RecordFx(a));
-    std::iter::once(g).chain(ui.eq.group(p, a as usize)).collect()
+fn detail_button(detail: &gtk::Stack, name: &str, label: &str) -> gtk::Button {
+    let b = gtk::Button::with_label(label);
+    let (stack, name) = (detail.clone(), name.to_owned());
+    b.connect_clicked(move |_| stack.set_visible_child_name(&name));
+    b
 }
 
-/// Processing for the optical inputs, one channel at a time.
-fn optical_page(ui: &Rc<Ui>) -> adw::PreferencesPage {
-    let p = adw::PreferencesPage::new();
-    let g = adw::PreferencesGroup::builder().title("Optical inputs").build();
-    p.add(&g);
-    let picker = adw::ComboRow::builder().use_markup(false).title("Channel").build();
-    g.add(&picker);
-    let channels: Rc<Vec<Vec<adw::PreferencesGroup>>> =
-        Rc::new((controls::MIC_INPUTS..controls::INPUTS).map(|a| processing(ui, &p, a)).collect());
-    let show = {
-        let ch = channels.clone();
-        move |sel: Option<usize>| {
-            for (i, groups) in ch.iter().enumerate() {
-                for g in groups {
-                    g.set_visible(Some(i) == sel);
-                }
-            }
+fn detail_page(detail: &gtk::Stack, title: &str, child: &impl IsA<gtk::Widget>) -> gtk::Box {
+    let page = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12)
+        .margin_top(12).margin_bottom(16).margin_start(16).margin_end(16).build();
+    let head = gtk::Box::builder().spacing(16).build();
+    head.append(&detail_button(detail, "board", "Back to Console"));
+    head.append(&gtk::Label::builder().label(title).css_classes(["heading-xl"]).build());
+    page.append(&head);
+    child.set_vexpand(true);
+    page.append(child);
+    page
+}
+
+/// Every processing control stays bound once, even while its detail is closed.
+fn processing(ui: &Rc<Ui>, a: u8) -> gtk::Box {
+    let body = gtk::Box::builder().spacing(20).hexpand(true).vexpand(true).build();
+    let compressor = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).width_request(330).hexpand(false).build();
+    let g = group_in(&compressor, "");
+    g.add(&dynamics::panel(ui, a));
+    combo(ui, &g, "Processing order", Ctl::DspOrder(a), controls::DSP_ORDERS);
+    switch(ui, &g, "Record FX", Ctl::RecordFx(a));
+    body.append(&compressor);
+    body.append(&ui.eq.panel(a as usize));
+    body
+}
+
+fn inputs_row(ui: &Rc<Ui>, detail: &gtk::Stack) -> gtk::Box {
+    let row = gtk::Box::builder().spacing(8).build();
+    for a in 0..controls::MIC_INPUTS {
+        row.append(&channel_panel(ui, a, detail));
+    }
+    let mut optical = Vec::new();
+    for a in controls::MIC_INPUTS..controls::INPUTS {
+        let strip = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6)
+            .width_request(62).hexpand(true).css_classes(["strip"]).build();
+        strip.append(&gtk::Label::builder().label(controls::input_name(a)).css_classes(["name"]).build());
+        let m = meter_widget(ui, MeterGroup::Inputs, a as usize, a as usize, gtk::Orientation::Vertical);
+        m.set_content_height(140);
+        m.set_halign(gtk::Align::Center);
+        strip.append(&m);
+        let mute = key(ui, "Mute", Ctl::InMute(a));
+        mute.add_css_class("key-s");
+        strip.append(&mute);
+        let button = detail_button(detail, &format!("input-{a}"), "FX");
+        button.set_tooltip_text(Some(&format!("{} processing", controls::input_name(a))));
+        strip.append(&button);
+        row.append(&strip);
+        optical.push(strip);
+    }
+    let stack = detail.clone();
+    *ui.optical_update.borrow_mut() = Some(Box::new(move |n| {
+        for (i, strip) in optical.iter().enumerate() {
+            strip.set_visible(i < n as usize);
         }
-    };
-    let s = show.clone();
-    picker.connect_selected_notify(move |r| s(r.selected().try_into().ok().filter(|&i: &usize| i < 8)));
-    // Only the channels the current mode and sample rate carry (set from the device's values).
-    let (pk, grp) = (picker.clone(), g.clone());
-    *ui.optical_update.borrow_mut() = Some(Box::new(move |n: u8| {
-        let names: Vec<String> = (controls::MIC_INPUTS..controls::MIC_INPUTS + n).map(controls::input_name).collect();
-        pk.set_model(Some(&gtk::StringList::new(&names.iter().map(String::as_str).collect::<Vec<_>>())));
-        pk.set_visible(n > 0);
-        grp.set_description(Some(&match n {
-            0 => "S/PDIF doesn't work at 96 kHz and above, so no optical channels are active.".to_owned(),
-            2 => "2 optical channels at the current mode and sample rate.".to_owned(),
-            n => format!("ADAT carries {n} channels at this sample rate (8 at 44.1/48 kHz, 4 at 88.2/96 kHz, 2 above)."),
-        }));
-        show(if n > 0 { Some(pk.selected().min(u32::from(n) - 1) as usize) } else { None });
+        if let Some(name) = stack.visible_child_name()
+            && let Some(a) = name.strip_prefix("input-").and_then(|s| s.parse::<u8>().ok())
+            && a >= controls::MIC_INPUTS + n
+        {
+            stack.set_visible_child_name("board");
+        }
     }));
-    p
+    row
+}
+
+fn console_page(ui: &Rc<Ui>) -> gtk::Stack {
+    let detail = gtk::Stack::builder().hhomogeneous(false).vhomogeneous(false).build();
+    let board = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(0)
+        .margin_start(12).margin_end(12).build();
+    for (label, content) in [
+        ("INPUTS", inputs_row(ui, &detail)),
+        ("OUTPUTS", outputs_row(ui)),
+        ("MONITOR", monitor_row(ui)),
+    ] {
+        if label != "INPUTS" {
+            board.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        }
+        let row = gtk::Box::builder().spacing(12).css_classes(["console-row"]).build();
+        let rail = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).width_request(76).build();
+        rail.append(&gtk::Label::builder().label(label).xalign(0.0).css_classes(["small-label"]).build());
+        if label == "INPUTS" {
+            rail.append(&detail_button(&detail, "smartgain", "SmartGain"));
+        }
+        content.set_hexpand(true);
+        row.append(&rail);
+        row.append(&content);
+        board.append(&row);
+    }
+    let clamp = adw::Clamp::builder().maximum_size(1600).tightening_threshold(1400).child(&board).build();
+    let scroll = gtk::ScrolledWindow::builder().child(&clamp).build();
+    detail.add_named(&scroll, Some("board"));
+    let smartgain = smartgain_settings(ui);
+    let page = detail_page(&detail, "SmartGain", &smartgain);
+    detail.add_named(&page, Some("smartgain"));
+    for a in 0..controls::INPUTS {
+        let scroll = gtk::ScrolledWindow::builder().child(&processing(ui, a)).build();
+        let page = detail_page(&detail, &format!("{} · Processing", controls::input_name(a)), &scroll);
+        detail.add_named(&page, Some(&format!("input-{a}")));
+    }
+    detail.set_visible_child_name("board");
+    detail
 }
 
 
@@ -1279,18 +1316,15 @@ fn build(app: &adw::Application) {
         firmware: adw::ActionRow::builder().use_markup(false).title("Firmware").build(),
     });
     sync_page(&ui);
-    stack.add_titled_with_icon(&monitor_page(&ui), Some("monitor"), "Monitor", "audio-speakers-symbolic");
+    stack.add_titled_with_icon(&console_page(&ui), Some("console"), "Console", "audio-speakers-symbolic");
     let (mixer_page, reverb_slot) = ui.mixer.page(
         &|a, b| meter_widget(&ui, MeterGroup::Inputs, a, b, gtk::Orientation::Vertical),
         &|a, b| meter_widget(&ui, MeterGroup::Mixes, a, b, gtk::Orientation::Vertical),
     );
     reverb_group(&ui, &reverb_slot);
     stack.add_titled_with_icon(&mixer_page, Some("mixer"), "Mixer", "view-continuous-symbolic");
-    stack.add_titled_with_icon(&outputs_page(&ui), Some("outputs"), "Outputs", "media-playlist-shuffle-symbolic");
-    stack.add_titled_with_icon(widen(&inputs_page(&ui), 1000), Some("inputs"), "Inputs", "audio-input-microphone-symbolic");
-    stack.add_titled_with_icon(widen(&optical_page(&ui), 1000), Some("optical"), "Optical", "network-wired-symbolic");
-    stack.add_titled_with_icon(widen(&device_page(&ui), 1000), Some("device"), "Device", "preferences-system-symbolic");
     stack.add_titled_with_icon(&signalmap::page(&ui, &stack), Some("map"), "Signal map", "network-workgroup-symbolic");
+    stack.add_titled_with_icon(widen(&device_page(&ui), 1000), Some("device"), "Device", "preferences-system-symbolic");
 
     tab_buttons(&stack, &switcher);
     let header = adw::HeaderBar::new();
@@ -1324,8 +1358,8 @@ fn build(app: &adw::Application) {
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("idmix")
-        .default_width(720)
-        .default_height(760)
+        .default_width(1400)
+        .default_height(900)
         .content(&view)
         .build();
     // Added, not set: setting css-classes would drop GTK's own window classes (background).
@@ -1351,7 +1385,7 @@ fn tab_buttons(stack: &adw::ViewStack, bar: &gtk::Box) {
         let dot = gtk::Box::builder().css_classes(["dot"]).valign(gtk::Align::Center).build();
         content.append(&dot);
         content.append(&gtk::Label::new(Some(&title)));
-        let b = gtk::ToggleButton::builder().child(&content).build();
+        let b = gtk::ToggleButton::builder().child(&content).tooltip_text(title.as_str()).build();
         b.set_group(first.as_ref());
         first.get_or_insert_with(|| b.clone());
         let st = stack.clone();
@@ -1430,7 +1464,9 @@ fn register_font() {
 
 fn main() -> glib::ExitCode {
     register_font();
-    let app = adw::Application::builder().application_id(APP_ID).build();
+    // The simulated device runs as its own copy, next to the real app or another demo.
+    let flags = if std::env::args().any(|a| a == "--demo") { gtk::gio::ApplicationFlags::NON_UNIQUE } else { gtk::gio::ApplicationFlags::default() };
+    let app = adw::Application::builder().application_id(APP_ID).flags(flags).build();
     app.connect_activate(build);
     // `--demo` is ours (read in `build`); GApplication would reject it as unknown.
     let args: Vec<String> = std::env::args().filter(|a| a != "--demo").collect();

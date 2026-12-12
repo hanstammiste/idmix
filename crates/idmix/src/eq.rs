@@ -1,6 +1,5 @@
-//! Input EQ (four bands), polarity and variable phase per mic input. The iD2 can't report
-//! these, so idmix keeps them (saved in `~/.config/idmix/<serial>.eq`, on/off states included)
-//! and sends them all to the iD2 on connect, so the device always matches what idmix shows.
+//! Four-band input EQ, polarity and variable phase. Settings the device cannot report
+//! are kept by idmix and uploaded on connect.
 
 use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
@@ -9,573 +8,888 @@ use std::rc::Rc;
 use std::sync::mpsc::Sender;
 
 use adw::prelude::*;
-use idmix_core::controls::{input_name, MIC_INPUTS};
-use idmix_core::dsp::{Band, FilterType, USER_BAND_DEFAULTS};
+use idmix_core::controls::MIC_INPUTS;
+use idmix_core::dsp::{self, Band, FilterType, USER_BAND_DEFAULTS};
 use idmix_core::session::Cmd;
 
 const INPUTS: usize = idmix_core::controls::INPUTS as usize;
-/// Only the mic inputs have polarity and variable phase.
 const MIC: usize = MIC_INPUTS as usize;
-/// DSP slots of the four user bands.
 const FIRST_SLOT: u8 = 4;
 const TYPES: [(&str, FilterType); 5] = [
     ("Low shelf", FilterType::LowShelf2),
     ("Bell", FilterType::Parametric),
     ("High shelf", FilterType::HighShelf2),
-    ("Low-pass", FilterType::LowPass2),
-    ("High-pass", FilterType::HighPass2),
+    ("High cut", FilterType::LowPass2),
+    ("Low cut", FilterType::HighPass2),
 ];
-/// Gain range from the iD2 documentation.
-const GAIN_DB: f64 = 6.0;
+const GAIN_DB: f64 = 12.0;
+const F_LO: f64 = 20.0;
+const DECADES: f64 = 3.0;
+const GRAPH_FS: f64 = 48000.0;
+const BAND_COLOURS: [(f64, f64, f64); 4] = [(1.0, 0.66, 0.24), (0.36, 0.86, 0.55), (0.34, 0.68, 1.0), (0.85, 0.52, 0.96)];
+const FREQ_LABELS: [(f64, &str); 10] = [
+    (20.0, "20"), (50.0, "50"), (100.0, "100"), (200.0, "200"), (500.0, "500"),
+    (1000.0, "1k"), (2000.0, "2k"), (5000.0, "5k"), (10000.0, "10k"), (20000.0, "20k"),
+];
 
-/// Polarity and variable-phase switches of a mic input.
-type PhaseSwitches = (adw::SwitchRow, adw::SwitchRow);
+struct Editor {
+    input: usize,
+    graph: gtk::DrawingArea,
+    title: gtk::Label,
+    types: Vec<gtk::ToggleButton>,
+    fields: [gtk::Entry; 3],
+    enabled: gtk::ToggleButton,
+    on: gtk::Switch,
+    phase: Option<PhaseEditor>,
+}
+struct PhaseEditor {
+    polarity: gtk::ToggleButton,
+    on: gtk::Switch,
+    knob: gtk::Scale,
+    order: gtk::DropDown,
+    graph: gtk::DrawingArea,
+}
 
 pub struct Eq {
     tx: Sender<Cmd>,
     bands: RefCell<[[Band; 4]; INPUTS]>,
+    enabled: [[Cell<bool>; 4]; INPUTS],
     on: [Cell<bool>; INPUTS],
+    selected: [Cell<usize>; INPUTS],
+    ranges: [Cell<f64>; INPUTS],
     file: RefCell<Option<PathBuf>>,
-    /// Widgets per input and band, to show loaded settings.
-    widgets: RefCell<Vec<(adw::ComboRow, gtk::Scale, gtk::Scale, gtk::Scale)>>,
-    /// Response graph per input.
-    graphs: RefCell<Vec<gtk::DrawingArea>>,
-    /// Variable phase per input: (knob 0..=180, second order); on/off and polarity start off.
+    editors: RefCell<Vec<Editor>>,
     phase: [Cell<(f64, bool)>; INPUTS],
     phase_on: [Cell<bool>; INPUTS],
     polarity: [Cell<bool>; INPUTS],
-    phase_widgets: RefCell<Vec<(gtk::Scale, adw::ComboRow)>>,
-    /// Per input: its EQ switch and, for mic inputs, the polarity and variable-phase switches.
-    switches: RefCell<Vec<(usize, adw::SwitchRow, Option<PhaseSwitches>)>>,
     loading: Cell<bool>,
 }
 
-/// Graph axes: 20 Hz – 20 kHz on a log scale, ±12 dB.
-const F_LO: f64 = 20.0;
-const DECADES: f64 = 3.0;
-const DB_SPAN: f64 = 12.0;
-/// The curve is drawn for 48 kHz; the shape barely differs at the other rates below 20 kHz.
-const GRAPH_FS: f64 = 48000.0;
-const BAND_COLOURS: [(f64, f64, f64); 4] = [(0.95, 0.55, 0.2), (0.3, 0.8, 0.4), (0.35, 0.6, 1.0), (0.8, 0.45, 0.95)];
-
-fn x_of(freq: f64, w: f64) -> f64 {
-    (freq / F_LO).log10() / DECADES * w
-}
-fn freq_of(x: f64, w: f64) -> f64 {
-    F_LO * 10f64.powf(x / w * DECADES)
-}
-fn y_of(db: f64, h: f64) -> f64 {
-    h / 2.0 * (1.0 - db / DB_SPAN)
-}
-/// The band being dragged and where the current drag phase started (it restarts when Shift
-/// is pressed or released).
 #[derive(Clone, Copy)]
-struct DragStart {
-    band: usize,
-    /// Point position and Q at the start.
-    x: f64,
-    y: f64,
-    q: f64,
-    /// Drag offset at the start.
-    offset: (f64, f64),
-    shift: bool,
+struct Plot { x: f64, y: f64, w: f64, h: f64, range: f64 }
+impl Plot {
+    fn new(w: f64, h: f64, range: f64) -> Self {
+        Self { x: 25.0, y: 42.0, w: (w - 76.0).max(1.0), h: (h - 77.0).max(1.0), range }
+    }
+    fn x(self, freq: f64) -> f64 { self.x + x_of(freq, self.w) }
+    fn freq(self, x: f64) -> f64 { freq_of((x - self.x).clamp(0.0, self.w), self.w) }
+    fn y(self, db: f64) -> f64 { self.y + self.h * 0.5 * (1.0 - db / self.range) }
+    fn db(self, y: f64) -> f64 { (1.0 - (y - self.y) * 2.0 / self.h) * self.range }
+    fn node(self, b: Band) -> (f64, f64) {
+        (self.x(b.freq), self.y(if has_gain(b.kind) { b.gain_db } else { 0.0 }).clamp(self.y + 10.0, self.y + self.h - 10.0))
+    }
+    fn contains(self, x: f64, y: f64) -> bool {
+        x >= self.x && x <= self.x + self.w && y >= self.y && y <= self.y + self.h
+    }
 }
-
-/// Q within the slider's range, on its 0.05 steps.
-fn round_q(q: f64) -> f64 {
-    (q.clamp(0.5, 12.0) * 20.0).round() / 20.0
-}
+fn x_of(freq: f64, w: f64) -> f64 { (freq / F_LO).log10() / DECADES * w }
+fn freq_of(x: f64, w: f64) -> f64 { F_LO * 10f64.powf(x / w * DECADES) }
+fn round_q(q: f64) -> f64 { (q.clamp(0.5, 12.0) * 20.0).round() / 20.0 }
 fn has_gain(kind: FilterType) -> bool {
     matches!(kind, FilterType::LowShelf2 | FilterType::HighShelf2 | FilterType::Parametric)
+}
+fn parse_value(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let (number, scale) = match text.strip_suffix('k').or_else(|| text.strip_suffix('K')) {
+        Some(v) => (v.trim(), 1000.0),
+        None => (text, 1.0),
+    };
+    let value = number.parse::<f64>().ok()? * scale;
+    value.is_finite().then_some(value)
+}
+fn note_name(freq: f64) -> String {
+    let note = 69.0 + 12.0 * (freq / 440.0).log2();
+    let nearest = note.round() as i32;
+    let name = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"][nearest.rem_euclid(12) as usize];
+    let cents = ((note - f64::from(nearest)) * 100.0).round() as i32;
+    format!("{name}{} {cents:+} ct", nearest.div_euclid(12) - 1)
+}
+fn hit_test(bands: &[Band; 4], plot: Plot, x: f64, y: f64) -> Option<usize> {
+    bands.iter().enumerate().map(|(n, b)| {
+        let (bx, by) = plot.node(*b);
+        (n, (bx - x).hypot(by - y))
+    }).min_by(|a, b| a.1.total_cmp(&b.1)).filter(|p| p.1 <= 18.0).map(|p| p.0)
+}
+fn db_at(coeffs: &[[f64; 6]; 4], freq: f64) -> f64 {
+    coeffs.iter().map(|c| 20.0 * dsp::magnitude(*c, freq, GRAPH_FS).max(1e-8).log10()).sum()
+}
+fn text(cr: &gtk::cairo::Context, x: f64, y: f64, size: f64, value: &str) {
+    cr.select_font_face("Onest", gtk::cairo::FontSlant::Normal, gtk::cairo::FontWeight::Normal);
+    cr.set_font_size(size);
+    cr.move_to(x, y);
+    let _ = cr.show_text(value);
+}
+#[derive(Clone, Copy)]
+struct DragStart { band: usize, start: Band, offset: (f64, f64), fine: bool, q_mode: bool }
+
+fn dragged_band(start: Band, dx: f64, dy: f64, plot: Plot, fine: bool, q_mode: bool) -> Band {
+    let scale = if fine { 0.15 } else { 1.0 };
+    let (dx, dy) = (dx * scale, dy * scale);
+    let mut band = start;
+    if q_mode {
+        if dy != 0.0 { band.q = round_q(start.q * 2f64.powf(-dy / 60.0)); }
+    } else {
+        band.freq = plot.freq(plot.x(start.freq) + dx).round();
+        if has_gain(start.kind) {
+            let steps = if fine { 10.0 } else { 2.0 };
+            let delta = ((plot.db(plot.y(start.gain_db) + dy) - start.gain_db) * steps).round() / steps;
+            band.gain_db = (start.gain_db + delta).clamp(-GAIN_DB, GAIN_DB);
+        }
+    }
+    band
 }
 
 impl Eq {
     pub fn new(tx: Sender<Cmd>) -> Rc<Self> {
         Rc::new(Self {
-            tx,
-            bands: RefCell::new([USER_BAND_DEFAULTS; INPUTS]),
-            on: Default::default(),
-            file: RefCell::default(),
-            widgets: RefCell::default(),
-            graphs: RefCell::default(),
+            tx, bands: RefCell::new([USER_BAND_DEFAULTS; INPUTS]),
+            enabled: std::array::from_fn(|_| std::array::from_fn(|_| Cell::new(true))),
+            on: Default::default(), selected: Default::default(),
+            ranges: std::array::from_fn(|_| Cell::new(12.0)),
+            file: RefCell::default(), editors: RefCell::default(),
             phase: std::array::from_fn(|_| Cell::new((90.0, true))),
-            phase_on: Default::default(),
-            polarity: Default::default(),
-            phase_widgets: RefCell::default(),
-            switches: RefCell::default(),
-            loading: Cell::new(false),
+            phase_on: Default::default(), polarity: Default::default(), loading: Cell::new(false),
         })
     }
-
     fn upload(&self, input: usize, band: usize) {
-        let b = self.bands.borrow()[input][band];
-        let bypass = !self.on[input].get();
-        let _ = self.tx.send(Cmd::EqBand { input: input as u8, slot: FIRST_SLOT + band as u8, band: b, bypass });
+        let mut b = self.bands.borrow()[input][band];
+        if !self.enabled[input][band].get() { b.kind = FilterType::Bypass; }
+        let _ = self.tx.send(Cmd::EqBand {
+            input: input as u8, slot: FIRST_SLOT + band as u8, band: b, bypass: !self.on[input].get(),
+        });
     }
-
-    fn upload_phase(&self, input: usize) {
-        let (phase, second) = self.phase[input].get();
-        let kind = match (self.phase_on[input].get(), second) {
+    fn phase_kind(&self, input: usize) -> FilterType {
+        match (self.phase_on[input].get(), self.phase[input].get().1) {
             (false, _) => FilterType::Bypass,
             (true, false) => FilterType::AllPass1,
             (true, true) => FilterType::AllPass2,
-        };
-        let _ = self.tx.send(Cmd::Apf { input: input as u8, kind, phase, polarity: self.polarity[input].get() });
+        }
     }
-
+    fn upload_phase(&self, input: usize) {
+        let _ = self.tx.send(Cmd::Apf {
+            input: input as u8, kind: self.phase_kind(input), phase: self.phase[input].get().0,
+            polarity: self.polarity[input].get(),
+        });
+    }
     fn changed(&self, input: usize, band: usize) {
-        if let Some(g) = self.graphs.borrow().get(input) {
-            g.queue_draw();
-        }
-        if self.loading.get() {
-            return;
-        }
-        if self.on[input].get() {
-            self.upload(input, band);
-        }
+        self.refresh();
+        if self.loading.get() { return; }
+        if self.on[input].get() { self.upload(input, band); }
         self.save();
     }
-
-    fn set_on(&self, input: usize, on: bool) {
-        self.on[input].set(on);
-        if let Some(g) = self.graphs.borrow().get(input) {
-            g.queue_draw();
-        }
-        for band in 0..4 {
-            self.upload(input, band);
-        }
+    fn phase_changed(&self, input: usize) {
+        self.refresh();
+        self.upload_phase(input);
         self.save();
     }
+    fn reset(&self, input: usize, band: usize) {
+        self.bands.borrow_mut()[input][band] = USER_BAND_DEFAULTS[band];
+        self.enabled[input][band].set(true);
+        self.changed(input, band);
+    }
+    fn coeffs(&self, input: usize) -> [[f64; 6]; 4] {
+        let bands = self.bands.borrow()[input];
+        std::array::from_fn(|n| {
+            let mut b = bands[n];
+            if !self.enabled[input][n].get() { b.kind = FilterType::Bypass; }
+            dsp::svf(&b, GRAPH_FS)
+        })
+    }
 
-    /// Loads the saved settings for `serial` and sends them all to the device.
+    /// Loads saved state and sends it to the device; demo mode never calls this.
     pub fn attach(&self, serial: &str) {
         let Some(dir) = idmix_core::state::config_dir() else { return };
         let name: String = serial.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
         let path = dir.join(format!("{name}.eq"));
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            let mut bands = self.bands.borrow_mut();
-            // `band <input> <band> <type id> <freq> <gain> <q>`
-            for line in text.lines() {
-                let f: Vec<&str> = line.split(' ').collect();
-                let parsed = (|| {
-                    let (i, n): (usize, usize) = (f.get(1)?.parse().ok()?, f.get(2)?.parse().ok()?);
-                    let id: u8 = f.get(3)?.parse().ok()?;
-                    let kind = TYPES.iter().find(|t| t.1.id() == id)?.1;
-                    let b = Band { kind, freq: f.get(4)?.parse().ok()?, gain_db: f.get(5)?.parse().ok()?, q: f.get(6)?.parse().ok()? };
-                    (i < INPUTS && n < 4).then_some((i, n, b))
-                })();
-                if let (Some("band"), Some((i, n, b))) = (f.first().copied(), parsed) {
-                    bands[i][n] = b;
-                }
-                // `phase <input> <order 1|2> <knob>`
-                let phase = (|| {
-                    let i: usize = f.get(1)?.parse().ok()?;
-                    let order: u8 = f.get(2)?.parse().ok()?;
-                    let knob: f64 = f.get(3)?.parse().ok()?;
-                    (i < INPUTS && knob.is_finite()).then_some((i, (knob.clamp(0.0, 180.0), order == 2)))
-                })();
-                if let (Some("phase"), Some((i, p))) = (f.first().copied(), phase) {
-                    self.phase[i].set(p);
-                }
-                // `on <input> <eq> <polarity> <phase>` (0/1 each)
-                let on = (|| {
-                    let i: usize = f.get(1)?.parse().ok()?;
-                    let flag = |k: usize| f.get(k).map(|v| *v == "1");
-                    (i < INPUTS).then_some((i, flag(2)?, flag(3)?, flag(4)?))
-                })();
-                if let (Some("on"), Some((i, eq, pol, ph))) = (f.first().copied(), on) {
-                    self.on[i].set(eq);
-                    self.polarity[i].set(pol);
-                    self.phase_on[i].set(ph);
-                }
-            }
-        }
+        if let Ok(saved) = std::fs::read_to_string(&path) { self.load_text(&saved); }
         *self.file.borrow_mut() = Some(path);
         self.refresh();
         for input in 0..INPUTS {
-            for band in 0..4 {
-                self.upload(input, band);
-            }
-            if input < MIC {
-                self.upload_phase(input);
+            for band in 0..4 { self.upload(input, band); }
+            if input < MIC { self.upload_phase(input); }
+        }
+    }
+    fn load_text(&self, saved: &str) {
+        // Missing bandon lines in old files mean enabled, including when switching devices.
+        *self.bands.borrow_mut() = [USER_BAND_DEFAULTS; INPUTS];
+        for i in 0..INPUTS {
+            for enabled in &self.enabled[i] { enabled.set(true); }
+            self.on[i].set(false);
+            self.phase[i].set((90.0, true));
+            self.polarity[i].set(false);
+            self.phase_on[i].set(false);
+        }
+        for line in saved.lines() {
+            let f: Vec<_> = line.split_whitespace().collect();
+            let Some(i) = f.get(1).and_then(|v| v.parse::<usize>().ok()).filter(|i| *i < INPUTS) else { continue };
+            match f.first().copied() {
+                Some("band") if f.len() == 7 => {
+                    let parsed = (|| {
+                        let n = f[2].parse::<usize>().ok().filter(|n| *n < 4)?;
+                        let id = f[3].parse::<u8>().ok()?;
+                        let kind = TYPES.iter().find(|t| t.1.id() == id)?.1;
+                        let (freq, gain, q) = (parse_value(f[4])?, parse_value(f[5])?, parse_value(f[6])?);
+                        Some((n, Band { kind, freq: freq.clamp(20.0, 20000.0), gain_db: gain.clamp(-GAIN_DB, GAIN_DB), q: q.clamp(0.5, 12.0) }))
+                    })();
+                    if let Some((n, band)) = parsed { self.bands.borrow_mut()[i][n] = band; }
+                }
+                Some("bandon") if f.len() == 4 => {
+                    if let Ok(n @ 0..=3) = f[2].parse::<usize>() { self.enabled[i][n].set(f[3] != "0"); }
+                }
+                Some("phase") if f.len() == 4 => {
+                    if let Some(knob) = parse_value(f[3]) { self.phase[i].set((knob.clamp(0.0, 180.0), f[2] == "2")); }
+                }
+                Some("on") if f.len() == 5 => {
+                    self.on[i].set(f[2] == "1");
+                    self.polarity[i].set(f[3] == "1");
+                    self.phase_on[i].set(f[4] == "1");
+                }
+                _ => {}
             }
         }
     }
-
     fn save(&self) {
-        let Some(path) = self.file.borrow().clone() else { return };
+        let file = self.file.borrow();
+        let Some(path) = file.as_ref() else { return };
         let mut out = String::new();
         for (i, bands) in self.bands.borrow().iter().enumerate() {
             for (n, b) in bands.iter().enumerate() {
                 let _ = writeln!(out, "band {i} {n} {} {} {} {}", b.kind.id(), b.freq, b.gain_db, b.q);
+                let _ = writeln!(out, "bandon {i} {n} {}", u8::from(self.enabled[i][n].get()));
             }
-        }
-        for (i, p) in self.phase.iter().enumerate() {
-            let (knob, second) = p.get();
+            let (knob, second) = self.phase[i].get();
             let _ = writeln!(out, "phase {i} {} {knob}", if second { 2 } else { 1 });
-            let b = |c: &Cell<bool>| u8::from(c.get());
-            let _ = writeln!(out, "on {i} {} {} {}", b(&self.on[i]), b(&self.polarity[i]), b(&self.phase_on[i]));
+            let _ = writeln!(out, "on {i} {} {} {}", u8::from(self.on[i].get()), u8::from(self.polarity[i].get()), u8::from(self.phase_on[i].get()));
         }
-        if let Err(e) = std::fs::write(&path, out) {
-            eprintln!("idmix: saving the EQ failed: {e}");
-        }
+        if let Err(e) = std::fs::write(path, out) { eprintln!("idmix: saving the EQ failed: {e}"); }
     }
-
     fn refresh(&self) {
         self.loading.set(true);
-        let bands = self.bands.borrow();
-        for (k, (kind, freq, gain, q)) in self.widgets.borrow().iter().enumerate() {
-            let b = bands[k / 4][k % 4];
-            kind.set_selected(TYPES.iter().position(|t| t.1 == b.kind).unwrap_or(1) as u32);
-            freq.set_value(b.freq.log10());
-            gain.set_value(b.gain_db);
-            q.set_value(b.q);
-        }
-        drop(bands);
-        for (i, eq, phase) in self.switches.borrow().iter() {
-            eq.set_active(self.on[*i].get());
-            if let Some((pol, ph)) = phase {
-                pol.set_active(self.polarity[*i].get());
-                ph.set_active(self.phase_on[*i].get());
+        for e in self.editors.borrow().iter() {
+            let i = e.input;
+            let n = self.selected[i].get();
+            let b = self.bands.borrow()[i][n];
+            e.title.set_label(&format!("Band {}", n + 1));
+            for (button, t) in e.types.iter().zip(TYPES) { button.set_active(t.1 == b.kind); }
+            e.fields[0].set_text(&format!("{:.0}", b.freq));
+            e.fields[1].set_text(&if has_gain(b.kind) { format!("{:+.1}", b.gain_db) } else { "No gain".to_owned() });
+            e.fields[1].set_sensitive(has_gain(b.kind));
+            e.fields[1].set_tooltip_text(Some(if has_gain(b.kind) { "Gain in dB · Enter applies" } else { "No gain for cut filters" }));
+            e.fields[2].set_text(&format!("{:.2}", b.q));
+            e.enabled.set_active(self.enabled[i][n].get());
+            e.enabled.set_label(if self.enabled[i][n].get() { "Enabled" } else { "Disabled" });
+            e.on.set_active(self.on[i].get());
+            if let Some(p) = &e.phase {
+                p.polarity.set_active(self.polarity[i].get());
+                p.on.set_active(self.phase_on[i].get());
+                p.knob.set_value(self.phase[i].get().0);
+                p.order.set_selected(u32::from(self.phase[i].get().1));
+                p.graph.queue_draw();
             }
-        }
-        for (i, (knob, order)) in self.phase_widgets.borrow().iter().enumerate() {
-            let (k, second) = self.phase[i].get();
-            knob.set_value(k);
-            order.set_selected(u32::from(second));
+            e.graph.queue_draw();
         }
         self.loading.set(false);
-        for g in self.graphs.borrow().iter() {
-            g.queue_draw();
-        }
     }
 
-    /// The band point within reach of (x, y): (band, point x, point y).
-    fn point_at(&self, input: usize, x: f64, y: f64, w: f64, h: f64) -> Option<(usize, f64, f64)> {
-        let bands = self.bands.borrow()[input];
-        (0..4)
-            .map(|n| {
-                let b = bands[n];
-                let (bx, by) = (x_of(b.freq, w), y_of(if has_gain(b.kind) { b.gain_db } else { 0.0 }, h));
-                (n, (bx - x).hypot(by - y), bx, by)
-            })
-            .min_by(|p, q| p.1.total_cmp(&q.1))
-            .filter(|p| p.1 <= 16.0)
-            .map(|(n, _, bx, by)| (n, bx, by))
-    }
-
-    /// Frequency-response curve with one draggable point per band: left/right sets the
-    /// frequency, up/down the gain (shelves and bells). Shift + drag or the wheel over a point
-    /// changes Q.
-    fn graph(self: &Rc<Self>, input: usize) -> gtk::DrawingArea {
-        let area = gtk::DrawingArea::builder().content_height(180).hexpand(true).margin_top(6).margin_bottom(6).build();
+    /// One expanding, self-contained input EQ and (for mic inputs) phase editor.
+    pub fn panel(self: &Rc<Self>, input: usize) -> gtk::Box {
+        let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        panel.add_css_class("eq-panel");
+        panel.set_hexpand(true);
+        panel.set_vexpand(true);
+        panel.set_size_request(640, 360);
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        header.add_css_class("eq-header");
+        let title = gtk::Label::new(Some("Equalizer"));
+        title.add_css_class("title-3");
+        title.set_hexpand(true);
+        title.set_xalign(0.0);
+        header.append(&title);
+        let hint = gtk::Label::new(Some("4 BANDS  /  20 Hz – 20 kHz"));
+        hint.add_css_class("eq-muted");
+        header.append(&hint);
+        let on = gtk::Switch::builder().valign(gtk::Align::Center).tooltip_text("Enable equalizer").build();
         let me = self.clone();
-        area.set_draw_func(move |_, cr, w, h| {
-            let (w, h) = (f64::from(w), f64::from(h));
-            cr.set_source_rgba(0.0, 0.0, 0.0, 0.25);
-            cr.rectangle(0.0, 0.0, w, h);
-            let _ = cr.fill();
-            // Grid: 100 Hz, 1 kHz, 10 kHz; 0 and ±6 dB.
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.12);
-            cr.set_line_width(1.0);
-            for f in [100.0, 1000.0, 10000.0] {
-                cr.move_to(x_of(f, w).round() + 0.5, 0.0);
-                cr.line_to(x_of(f, w).round() + 0.5, h);
-            }
-            for db in [-6.0, 0.0, 6.0] {
-                cr.move_to(0.0, y_of(db, h).round() + 0.5);
-                cr.line_to(w, y_of(db, h).round() + 0.5);
-            }
-            let _ = cr.stroke();
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.45);
-            cr.set_font_size(10.0);
-            for (f, t) in [(100.0, "100"), (1000.0, "1k"), (10000.0, "10k")] {
-                cr.move_to(x_of(f, w) + 3.0, h - 4.0);
-                let _ = cr.show_text(t);
-            }
-            for (db, t) in [(6.0, "+6"), (-6.0, "−6")] {
-                cr.move_to(3.0, y_of(db, h) - 3.0);
-                let _ = cr.show_text(t);
-            }
-            let bands = me.bands.borrow()[input];
-            let coeffs = bands.map(|b| idmix_core::dsp::svf(&b, GRAPH_FS));
-            let on = me.on[input].get();
-            if on {
-                cr.set_source_rgb(0.35, 0.65, 1.0);
+        on.connect_active_notify(move |s| {
+            if me.loading.get() { return; }
+            me.on[input].set(s.is_active());
+            for n in 0..4 { me.upload(input, n); }
+            me.refresh();
+            me.save();
+        });
+        header.append(&on);
+        panel.append(&header);
+
+        let graph = self.graph(input);
+        let overlay = gtk::Overlay::new();
+        overlay.set_child(Some(&graph));
+        overlay.set_vexpand(true);
+        let range = gtk::DropDown::from_strings(&["±3 dB", "±6 dB", "±12 dB"]);
+        range.set_selected(2);
+        range.add_css_class("eq-range");
+        range.set_halign(gtk::Align::End);
+        range.set_valign(gtk::Align::Start);
+        range.set_margin_top(7);
+        range.set_margin_end(8);
+        range.set_tooltip_text(Some("Graph display range · gain always reaches ±12 dB"));
+        let (me, g) = (self.clone(), graph.clone());
+        range.connect_selected_notify(move |r| {
+            me.ranges[input].set([3.0, 6.0, 12.0][r.selected().min(2) as usize]);
+            g.queue_draw();
+        });
+        overlay.add_overlay(&range);
+        panel.append(&overlay);
+
+        let editor = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        editor.add_css_class("eq-editor");
+        let shape_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let title = gtk::Label::new(Some("Band 1"));
+        title.add_css_class("heading");
+        title.set_width_chars(7);
+        title.set_xalign(0.0);
+        shape_row.append(&title);
+        let shapes = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        shapes.add_css_class("linked");
+        let mut types = Vec::new();
+        for (label, kind) in TYPES {
+            let button = gtk::ToggleButton::with_label(label);
+            button.add_css_class("eq-type");
+            let me = self.clone();
+            button.connect_clicked(move |_| {
+                if me.loading.get() { return; }
+                let n = me.selected[input].get();
+                me.bands.borrow_mut()[input][n].kind = kind;
+                me.changed(input, n);
+            });
+            shapes.append(&button);
+            types.push(button);
+        }
+        shapes.set_hexpand(true);
+        shape_row.append(&shapes);
+        let enabled = gtk::ToggleButton::with_label("Enabled");
+        enabled.set_tooltip_text(Some("Enable or bypass the selected band"));
+        let me = self.clone();
+        enabled.connect_toggled(move |b| {
+            if me.loading.get() { return; }
+            let n = me.selected[input].get();
+            me.enabled[input][n].set(b.is_active());
+            me.changed(input, n);
+        });
+        shape_row.append(&enabled);
+        editor.append(&shape_row);
+        let numbers = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+        let fields = std::array::from_fn(|field| {
+            let column = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            column.set_hexpand(true);
+            let label = gtk::Label::new(Some(["Frequency  Hz", "Gain  dB", "Q"][field]));
+            label.add_css_class("eq-muted");
+            column.append(&label);
+            let entry = self.value_field(input, field);
+            column.append(&entry);
+            numbers.append(&column);
+            entry
+        });
+        let reset = gtk::Button::with_label("Reset");
+        let me = self.clone();
+        reset.connect_clicked(move |_| me.reset(input, me.selected[input].get()));
+        numbers.append(&reset);
+        editor.append(&numbers);
+        panel.append(&editor);
+        let phase = (input < MIC).then(|| self.phase_editor(input, &panel));
+        self.editors.borrow_mut().push(Editor { input, graph, title, types, fields, enabled, on, phase });
+        self.refresh();
+        panel
+    }
+    fn value_field(self: &Rc<Self>, input: usize, field: usize) -> gtk::Entry {
+        let entry = gtk::Entry::builder().width_chars(7).max_width_chars(8).hexpand(true).build();
+        entry.set_tooltip_text(Some("Type a value (250 or 1.2k), then Enter · ↑/↓ or wheel to step · Shift for fine steps"));
+        let me = self.clone();
+        entry.connect_activate(move |e| {
+            if let Some(v) = parse_value(&e.text()) {
+                e.remove_css_class("error");
+                me.set_value(input, field, v);
             } else {
-                cr.set_source_rgba(1.0, 1.0, 1.0, 0.35);
-            }
-            cr.set_line_width(2.0);
-            let mut px = 0.0;
-            while px <= w {
-                let f = freq_of(px, w);
-                let db: f64 = coeffs.iter().map(|c| 20.0 * idmix_core::dsp::magnitude(*c, f, GRAPH_FS).max(1e-6).log10()).sum();
-                let y = y_of(db.clamp(-DB_SPAN * 1.5, DB_SPAN * 1.5), h);
-                if px == 0.0 {
-                    cr.move_to(px, y);
-                } else {
-                    cr.line_to(px, y);
-                }
-                px += 2.0;
-            }
-            let _ = cr.stroke();
-            for (n, b) in bands.iter().enumerate() {
-                let (x, y) = (x_of(b.freq, w), y_of(if has_gain(b.kind) { b.gain_db } else { 0.0 }, h));
-                let (r, g, bl) = BAND_COLOURS[n];
-                cr.set_source_rgba(r, g, bl, if on { 1.0 } else { 0.5 });
-                cr.arc(x, y, 8.0, 0.0, std::f64::consts::TAU);
-                let _ = cr.fill();
-                cr.set_source_rgb(0.0, 0.0, 0.0);
-                cr.set_font_size(11.0);
-                cr.move_to(x - 3.5, y + 4.0);
-                let _ = cr.show_text(&(n + 1).to_string());
+                e.add_css_class("error");
+                e.set_tooltip_text(Some("Enter a finite number, for example 250, 1.2k or 3.5"));
             }
         });
+        let key = gtk::EventControllerKey::new();
+        let me = self.clone();
+        key.connect_key_pressed(move |_, key, _, state| {
+            let direction = match key {
+                gtk::gdk::Key::Up => 1.0, gtk::gdk::Key::Down => -1.0,
+                _ => return gtk::glib::Propagation::Proceed,
+            };
+            me.step_value(input, field, direction, state.contains(gtk::gdk::ModifierType::SHIFT_MASK));
+            gtk::glib::Propagation::Stop
+        });
+        entry.add_controller(key);
+        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        let me = self.clone();
+        scroll.connect_scroll(move |c, _, dy| {
+            me.step_value(input, field, -dy, c.current_event_state().contains(gtk::gdk::ModifierType::SHIFT_MASK));
+            gtk::glib::Propagation::Stop
+        });
+        entry.add_controller(scroll);
+        entry
+    }
+    fn set_value(&self, input: usize, field: usize, value: f64) {
+        let n = self.selected[input].get();
+        {
+            let mut bands = self.bands.borrow_mut();
+            let b = &mut bands[input][n];
+            match field {
+                0 => b.freq = value.clamp(20.0, 20000.0).round(),
+                1 if has_gain(b.kind) => b.gain_db = (value.clamp(-GAIN_DB, GAIN_DB) * 2.0).round() / 2.0,
+                2 => b.q = round_q(value),
+                _ => return,
+            }
+        }
+        self.changed(input, n);
+    }
+    fn step_value(&self, input: usize, field: usize, direction: f64, fine: bool) {
+        let b = self.bands.borrow()[input][self.selected[input].get()];
+        let value = match field {
+            0 => b.freq * 2f64.powf(direction / if fine { 120.0 } else { 12.0 }),
+            1 => b.gain_db + direction * 0.5,
+            _ => b.q + direction * if fine { 0.05 } else { 0.1 },
+        };
+        self.set_value(input, field, value);
+    }
 
+    fn graph(self: &Rc<Self>, input: usize) -> gtk::DrawingArea {
+        let area = gtk::DrawingArea::builder().content_height(300).hexpand(true).vexpand(true).focusable(true).build();
+        area.set_tooltip_text(Some("Drag a node: frequency + gain · Shift: fine drag · Ctrl/Alt + vertical drag or wheel over node: Q\nDouble-click node: reset · Double-click empty graph: enable a disabled bell\nRight-click node: band menu · Arrow keys: nudge selected band · Tab/Shift+Tab: cycle bands · Escape: leave graph"));
+        let pointer = Rc::new(Cell::new(None::<(f64, f64)>));
+        let (me, p) = (self.clone(), pointer.clone());
+        area.set_draw_func(move |area, cr, w, h| {
+            me.draw_graph(input, area, cr, f64::from(w), f64::from(h), p.get());
+        });
+        let motion = gtk::EventControllerMotion::new();
+        let (p, a) = (pointer.clone(), area.clone());
+        motion.connect_motion(move |_, x, y| { p.set(Some((x, y))); a.queue_draw(); });
+        let (p, a) = (pointer.clone(), area.clone());
+        motion.connect_leave(move |_| { p.set(None); a.queue_draw(); });
+        area.add_controller(motion);
+
+        let click = gtk::GestureClick::new();
+        click.set_button(0);
+        let me = self.clone();
+        click.connect_pressed(move |g, count, x, y| {
+            let Some(widget) = g.widget() else { return };
+            widget.grab_focus();
+            let plot = Plot::new(f64::from(widget.width()), f64::from(widget.height()), me.ranges[input].get());
+            let hit = hit_test(&me.bands.borrow()[input], plot, x, y);
+            if let Some(n) = hit {
+                me.selected[input].set(n);
+                if g.current_button() == 3 { me.band_menu(input, n, &widget, x, y); }
+                else if count == 2 { me.reset(input, n); }
+                me.refresh();
+            } else if count == 2 && g.current_button() == 1 && plot.contains(x, y)
+                && let Some(n) = me.enabled[input].iter().position(|v| !v.get())
+            {
+                me.bands.borrow_mut()[input][n] = Band { kind: FilterType::Parametric, freq: plot.freq(x).round(), gain_db: 0.0, q: 2.0 };
+                me.enabled[input][n].set(true);
+                me.selected[input].set(n);
+                me.changed(input, n);
+            }
+        });
+        area.add_controller(click);
         let drag = gtk::GestureDrag::new();
-        let active: Rc<Cell<Option<DragStart>>> = Rc::default();
-        let (me, a) = (self.clone(), active.clone());
+        let active = Rc::new(Cell::new(None::<DragStart>));
+        let (me, state) = (self.clone(), active.clone());
         drag.connect_drag_begin(move |g, x, y| {
             let Some(widget) = g.widget() else { return };
-            let (w, h) = (f64::from(widget.width()), f64::from(widget.height()));
-            let shift = g.current_event_state().contains(gtk::gdk::ModifierType::SHIFT_MASK);
-            a.set(me.point_at(input, x, y, w, h).map(|(band, x, y)| DragStart {
-                band,
-                x,
-                y,
-                q: me.bands.borrow()[input][band].q,
-                offset: (0.0, 0.0),
-                shift,
-            }));
-        });
-        let (me, a) = (self.clone(), active.clone());
-        drag.connect_drag_update(move |g, dx, dy| {
-            let (Some(mut st), Some(widget)) = (a.get(), g.widget()) else { return };
-            let (w, h) = (f64::from(widget.width()), f64::from(widget.height()));
-            let shift = g.current_event_state().contains(gtk::gdk::ModifierType::SHIFT_MASK);
-            if shift != st.shift {
-                // Pressing or releasing Shift restarts the drag here, so the point doesn't jump.
-                let b = me.bands.borrow()[input][st.band];
-                st = DragStart {
-                    x: x_of(b.freq, w),
-                    y: y_of(if has_gain(b.kind) { b.gain_db } else { 0.0 }, h),
-                    q: b.q,
-                    offset: (dx, dy),
-                    shift,
-                    ..st
-                };
-                a.set(Some(st));
-            }
-            let (dx, dy) = (dx - st.offset.0, dy - st.offset.1);
-            {
-                let mut bands = me.bands.borrow_mut();
-                let b = &mut bands[input][st.band];
-                if shift {
-                    // Shift + drag: up narrows (higher Q), down widens; one octave of Q per 60 px.
-                    b.q = round_q(st.q * 2f64.powf(-dy / 60.0));
-                } else {
-                    b.freq = freq_of(st.x + dx, w).clamp(20.0, 20000.0).round();
-                    if has_gain(b.kind) {
-                        let db = (1.0 - (st.y + dy) / (h / 2.0)) * DB_SPAN;
-                        b.gain_db = (db.clamp(-GAIN_DB, GAIN_DB) * 2.0).round() / 2.0;
-                    }
-                }
-            }
+            let plot = Plot::new(f64::from(widget.width()), f64::from(widget.height()), me.ranges[input].get());
+            let Some(n) = hit_test(&me.bands.borrow()[input], plot, x, y) else { return };
+            widget.grab_focus();
+            me.selected[input].set(n);
+            let b = me.bands.borrow()[input][n];
+            let modifiers = g.current_event_state();
+            state.set(Some(DragStart { band: n, start: b, offset: (0.0, 0.0), fine: modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK), q_mode: modifiers.intersects(gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::ALT_MASK) }));
             me.refresh();
+        });
+        let (me, state) = (self.clone(), active.clone());
+        drag.connect_drag_update(move |g, dx, dy| {
+            let (Some(mut st), Some(widget)) = (state.get(), g.widget()) else { return };
+            let plot = Plot::new(f64::from(widget.width()), f64::from(widget.height()), me.ranges[input].get());
+            let modifiers = g.current_event_state();
+            let fine = modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK);
+            let q_mode = modifiers.intersects(gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::ALT_MASK);
+            if fine != st.fine || q_mode != st.q_mode {
+                let start = me.bands.borrow()[input][st.band];
+                st = DragStart { start, offset: (dx, dy), fine, q_mode, ..st };
+                state.set(Some(st));
+            }
+            me.bands.borrow_mut()[input][st.band] = dragged_band(st.start, dx - st.offset.0, dy - st.offset.1, plot, fine, q_mode);
             me.changed(input, st.band);
         });
         drag.connect_drag_end(move |_, _, _| active.set(None));
         area.add_controller(drag);
-
-        // Mouse wheel over a point changes its Q; elsewhere the page scrolls as usual.
-        let pointer: Rc<Cell<(f64, f64)>> = Rc::new(Cell::new((-100.0, -100.0)));
-        let motion = gtk::EventControllerMotion::new();
-        let p = pointer.clone();
-        motion.connect_motion(move |_, x, y| p.set((x, y)));
-        area.add_controller(motion);
         let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
-        let me = self.clone();
+        let (me, p) = (self.clone(), pointer);
         scroll.connect_scroll(move |c, _, dy| {
-            let Some(widget) = c.widget() else { return gtk::glib::Propagation::Proceed };
-            let (x, y) = pointer.get();
-            let (w, h) = (f64::from(widget.width()), f64::from(widget.height()));
-            let Some((n, _, _)) = me.point_at(input, x, y, w, h) else { return gtk::glib::Propagation::Proceed };
+            let (Some(widget), Some((x, y))) = (c.widget(), p.get()) else { return gtk::glib::Propagation::Proceed };
+            let plot = Plot::new(f64::from(widget.width()), f64::from(widget.height()), me.ranges[input].get());
+            let Some(n) = hit_test(&me.bands.borrow()[input], plot, x, y) else { return gtk::glib::Propagation::Proceed };
+            me.selected[input].set(n);
             {
                 let mut bands = me.bands.borrow_mut();
-                let b = &mut bands[input][n];
-                // Wheel up = narrower (higher Q), a sixth of an octave of Q per notch.
-                b.q = round_q(b.q * 2f64.powf(-dy / 6.0));
+                bands[input][n].q = round_q(bands[input][n].q * 2f64.powf(-dy / 6.0));
             }
-            me.refresh();
             me.changed(input, n);
             gtk::glib::Propagation::Stop
         });
         area.add_controller(scroll);
-        self.graphs.borrow_mut().push(area.clone());
+        let key = gtk::EventControllerKey::new();
+        let me = self.clone();
+        key.connect_key_pressed(move |c, key, _, modifiers| {
+            let fine = modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK);
+            match key {
+                gtk::gdk::Key::Left => me.step_value(input, 0, -1.0, fine),
+                gtk::gdk::Key::Right => me.step_value(input, 0, 1.0, fine),
+                gtk::gdk::Key::Up => me.step_value(input, 1, 1.0, fine),
+                gtk::gdk::Key::Down => me.step_value(input, 1, -1.0, fine),
+                gtk::gdk::Key::Tab | gtk::gdk::Key::ISO_Left_Tab => {
+                    me.selected[input].set((me.selected[input].get() + if fine { 3 } else { 1 }) % 4);
+                    me.refresh();
+                }
+                gtk::gdk::Key::Escape => {
+                    if let Some(root) = c.widget().and_then(|w| w.root()).and_downcast::<gtk::Window>() { gtk::prelude::GtkWindowExt::set_focus(&root, None::<&gtk::Widget>); }
+                }
+                _ => return gtk::glib::Propagation::Proceed,
+            }
+            gtk::glib::Propagation::Stop
+        });
+        area.add_controller(key);
         area
     }
 
-    /// Polarity and variable phase for a mic input (one DSP slot on the iD2).
-    /// Returns the polarity and variable-phase switches and the group.
-    fn phase_group(
-        self: &Rc<Self>,
-        page: &adw::PreferencesPage,
-        input: usize,
-    ) -> (adw::SwitchRow, adw::SwitchRow, adw::PreferencesGroup) {
-        let g = adw::PreferencesGroup::builder()
-            .title(format!("{} phase", input_name(input as u8)))
-            .description("Saved by idmix and sent to the iD2 when it connects (the iD2 can't report them).")
-            .build();
-        page.add(&g);
-        let pol = adw::SwitchRow::builder().use_markup(false).title("Polarity inversion (180°)").build();
-        let me = self.clone();
-        pol.connect_active_notify(move |r| {
-            if me.loading.get() {
-                return;
+    fn draw_graph(&self, input: usize, area: &gtk::DrawingArea, cr: &gtk::cairo::Context, w: f64, h: f64, pointer: Option<(f64, f64)>) {
+        let plot = Plot::new(w, h, self.ranges[input].get());
+        let gradient = gtk::cairo::LinearGradient::new(0.0, 0.0, 0.0, h);
+        gradient.add_color_stop_rgb(0.0, 0.095, 0.105, 0.12);
+        gradient.add_color_stop_rgb(1.0, 0.035, 0.04, 0.05);
+        let _ = cr.set_source(&gradient);
+        let _ = cr.paint();
+        cr.set_line_width(1.0);
+        for decade in [10.0, 100.0, 1000.0, 10000.0] {
+            for multiple in 1..10 {
+                let f = decade * f64::from(multiple);
+                if !(20.0..=20000.0).contains(&f) { continue; }
+                cr.set_source_rgba(0.75, 0.81, 0.88, if multiple == 1 { 0.14 } else { 0.055 });
+                cr.move_to(plot.x(f).round() + 0.5, plot.y);
+                cr.line_to(plot.x(f).round() + 0.5, plot.y + plot.h);
+                let _ = cr.stroke();
             }
-            me.polarity[input].set(r.is_active());
-            me.upload_phase(input);
-            me.save();
-        });
-        g.add(&pol);
-        let on = adw::SwitchRow::builder()
-            .use_markup(false)
-            .title("Variable phase")
-            .subtitle("Shifts the phase over a frequency band set by the knob; the level stays the same")
-            .build();
-        let me = self.clone();
-        on.connect_active_notify(move |r| {
-            if me.loading.get() {
-                return;
+        }
+        for n in -4..=4 {
+            let db = f64::from(n) * plot.range / 4.0;
+            let y = plot.y(db).round() + 0.5;
+            cr.set_source_rgba(0.75, 0.81, 0.88, if n == 0 { 0.28 } else { 0.09 });
+            cr.move_to(plot.x, y);
+            cr.line_to(plot.x + plot.w, y);
+            let _ = cr.stroke();
+            cr.set_source_rgb(0.62, 0.67, 0.72);
+            text(cr, plot.x + plot.w + 10.0, y + 4.0, 10.0, &format!("{db:+.0}"));
+        }
+        cr.set_source_rgb(0.64, 0.69, 0.74);
+        for (f, label) in FREQ_LABELS {
+            text(cr, plot.x(f) - if f == 20.0 { 0.0 } else { 9.0 }, h - 12.0, 10.0, label);
+        }
+        let on = self.on[input].get();
+        let bands = self.bands.borrow()[input];
+        let coeffs = self.coeffs(input);
+        let hover = pointer.and_then(|(x, y)| hit_test(&bands, plot, x, y));
+        let selected = self.selected[input].get();
+        let _ = cr.save();
+        cr.rectangle(plot.x, plot.y, plot.w, plot.h);
+        cr.clip();
+        // Cache one sample per two logical pixels for both the fills and sum curve.
+        let count = (plot.w / 2.0).ceil() as usize;
+        let samples: Vec<[f64; 4]> = (0..=count).map(|n| {
+            let f = freq_of(n as f64 / count as f64 * plot.w, plot.w);
+            coeffs.map(|c| 20.0 * dsp::magnitude(c, f, GRAPH_FS).max(1e-8).log10())
+        }).collect();
+        for n in 0..4 {
+            if !self.enabled[input][n].get() { continue; }
+            let (r, g, b) = if on { BAND_COLOURS[n] } else { (0.5, 0.53, 0.56) };
+            cr.move_to(plot.x, plot.y(0.0));
+            for (k, sample) in samples.iter().enumerate() { cr.line_to(plot.x + k as f64 / count as f64 * plot.w, plot.y(sample[n])); }
+            cr.line_to(plot.x + plot.w, plot.y(0.0));
+            cr.close_path();
+            cr.set_source_rgba(r, g, b, if selected == n || hover == Some(n) { 0.23 } else { 0.10 });
+            let _ = cr.fill();
+        }
+        cr.move_to(plot.x, plot.y(0.0));
+        for (k, sample) in samples.iter().enumerate() { cr.line_to(plot.x + k as f64 / count as f64 * plot.w, plot.y(sample.iter().sum())); }
+        cr.line_to(plot.x + plot.w, plot.y(0.0));
+        cr.close_path();
+        cr.set_source_rgba(0.84, 0.93, 0.59, if on { 0.09 } else { 0.025 });
+        let _ = cr.fill();
+        for (k, sample) in samples.iter().enumerate() {
+            let (x, y) = (plot.x + k as f64 / count as f64 * plot.w, plot.y(sample.iter().sum()));
+            if k == 0 { cr.move_to(x, y); } else { cr.line_to(x, y); }
+        }
+        if on { cr.set_source_rgb(0.88, 0.96, 0.64); } else { cr.set_source_rgb(0.46, 0.49, 0.51); }
+        cr.set_line_width(2.5);
+        let _ = cr.stroke();
+        if let Some((x, y)) = pointer.filter(|(x, y)| plot.contains(*x, *y)) {
+            cr.set_source_rgba(0.8, 0.85, 0.9, 0.13);
+            cr.set_line_width(1.0);
+            cr.set_dash(&[3.0, 4.0], 0.0);
+            cr.move_to(x, plot.y); cr.line_to(x, plot.y + plot.h);
+            cr.move_to(plot.x, y); cr.line_to(plot.x + plot.w, y);
+            let _ = cr.stroke();
+            cr.set_dash(&[], 0.0);
+        }
+        let _ = cr.restore();
+        for (n, band) in bands.iter().enumerate() {
+            cr.new_path();
+            let (x, y) = plot.node(*band);
+            let enabled = self.enabled[input][n].get();
+            let (r, g, b) = if on && enabled { BAND_COLOURS[n] } else { (0.52, 0.56, 0.6) };
+            if hover == Some(n) {
+                cr.set_source_rgba(r, g, b, 0.16);
+                cr.arc(x, y, 22.0, 0.0, std::f64::consts::TAU);
+                let _ = cr.fill();
             }
-            me.phase_on[input].set(r.is_active());
-            me.upload_phase(input);
-            me.save();
+            if selected == n {
+                cr.set_source_rgba(r, g, b, 0.9);
+                cr.set_line_width(1.3);
+                cr.arc(x, y, 15.0, 0.0, std::f64::consts::TAU);
+                let _ = cr.stroke();
+            }
+            cr.arc(x, y, if selected == n { 10.5 } else { 8.5 }, 0.0, std::f64::consts::TAU);
+            if enabled { cr.set_source_rgb(r, g, b); let _ = cr.fill(); }
+            else {
+                cr.set_source_rgb(0.065, 0.075, 0.085); let _ = cr.fill_preserve();
+                cr.set_source_rgb(r, g, b); cr.set_line_width(1.5); let _ = cr.stroke();
+            }
+            if enabled { cr.set_source_rgb(0.04, 0.05, 0.055); } else { cr.set_source_rgb(r, g, b); }
+            text(cr, x - 3.5, y + 4.0, 11.0, &(n + 1).to_string());
+        }
+        cr.set_source_rgb(0.72, 0.77, 0.81);
+        let readout = if let Some((x, _)) = pointer.filter(|(x, y)| plot.contains(*x, *y)) {
+            let freq = plot.freq(x);
+            format!("{freq:.0} Hz   ·   {}   ·   {:+.1} dB", note_name(freq), if on { db_at(&coeffs, freq) } else { 0.0 })
+        } else if on { "Drag a band to shape your sound".to_owned() } else { "EQ bypassed · edit to prepare your curve".to_owned() };
+        text(cr, 24.0, 25.0, 11.0, &readout);
+        if area.has_focus() {
+            cr.set_source_rgba(0.88, 0.96, 0.64, 0.6);
+            cr.set_line_width(1.0);
+            cr.rectangle(0.5, 0.5, w - 1.0, h - 1.0);
+            let _ = cr.stroke();
+        }
+    }
+    fn band_menu(self: &Rc<Self>, input: usize, band: usize, widget: &gtk::Widget, x: f64, y: f64) {
+        let menu = gtk::Popover::new();
+        menu.set_parent(widget);
+        menu.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        let items = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        for (label, kind) in TYPES {
+            let button = gtk::Button::with_label(label);
+            button.add_css_class("flat");
+            let (me, popover) = (self.clone(), menu.downgrade());
+            button.connect_clicked(move |_| {
+                me.bands.borrow_mut()[input][band].kind = kind;
+                me.changed(input, band);
+                if let Some(popover) = popover.upgrade() { popover.popdown(); }
+            });
+            items.append(&button);
+        }
+        items.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        let enable = gtk::Button::with_label(if self.enabled[input][band].get() { "Disable band" } else { "Enable band" });
+        let (me, popover) = (self.clone(), menu.downgrade());
+        enable.connect_clicked(move |_| {
+            me.enabled[input][band].set(!me.enabled[input][band].get());
+            me.changed(input, band);
+            if let Some(popover) = popover.upgrade() { popover.popdown(); }
         });
-        g.add(&on);
+        items.append(&enable);
+        let reset = gtk::Button::with_label("Reset band");
+        let (me, popover) = (self.clone(), menu.downgrade());
+        reset.connect_clicked(move |_| {
+            me.reset(input, band);
+            if let Some(popover) = popover.upgrade() { popover.popdown(); }
+        });
+        items.append(&reset);
+        menu.set_child(Some(&items));
+        menu.connect_closed(|p| p.unparent());
+        menu.popup();
+    }
+    fn phase_editor(self: &Rc<Self>, input: usize, panel: &gtk::Box) -> PhaseEditor {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+        row.add_css_class("eq-phase");
+        let controls = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        let switches = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let polarity = gtk::ToggleButton::with_label("Polarity 180°");
+        polarity.set_tooltip_text(Some("Invert microphone polarity"));
+        let me = self.clone();
+        polarity.connect_toggled(move |b| {
+            if me.loading.get() { return; }
+            me.polarity[input].set(b.is_active());
+            me.phase_changed(input);
+        });
+        switches.append(&polarity);
+        switches.append(&gtk::Label::new(Some("Phase")));
+        let on = gtk::Switch::builder().valign(gtk::Align::Center).tooltip_text("Enable variable phase").build();
+        let me = self.clone();
+        on.connect_active_notify(move |s| {
+            if me.loading.get() { return; }
+            me.phase_on[input].set(s.is_active());
+            me.phase_changed(input);
+        });
+        switches.append(&on);
+        let order = gtk::DropDown::from_strings(&["First order", "Second order"]);
+        let me = self.clone();
+        order.connect_selected_notify(move |d| {
+            if me.loading.get() { return; }
+            me.phase[input].set((me.phase[input].get().0, d.selected() == 1));
+            me.phase_changed(input);
+        });
+        switches.append(&order);
+        controls.append(&switches);
         let knob = crate::slider(0.0, 180.0, 1.0);
         knob.set_hexpand(true);
         knob.set_draw_value(true);
         knob.set_value_pos(gtk::PositionType::Right);
         knob.set_format_value_func(|_, v| format!("{v:.0}°"));
+        knob.set_tooltip_text(Some("Variable phase · 0–180 degrees"));
         let me = self.clone();
         knob.connect_value_changed(move |s| {
-            if me.loading.get() {
-                return;
-            }
+            if me.loading.get() { return; }
             me.phase[input].set((s.value().round(), me.phase[input].get().1));
-            if me.phase_on[input].get() {
-                me.upload_phase(input);
-            }
-            me.save();
+            me.phase_changed(input);
         });
-        let row = adw::ActionRow::builder().use_markup(false).title("Phase").build();
-        row.add_suffix(&knob);
-        g.add(&row);
-        let order = adw::ComboRow::builder()
-            .use_markup(false)
-            .title("Filter")
-            .model(&gtk::StringList::new(&["First order", "Second order"]))
-            .build();
+        controls.append(&knob);
+        row.append(&controls);
+        let graph = gtk::DrawingArea::builder().content_width(220).content_height(90).hexpand(true).build();
         let me = self.clone();
-        order.connect_selected_notify(move |r| {
-            if me.loading.get() {
-                return;
+        graph.set_draw_func(move |_, cr, w, h| {
+            let (w, h) = (f64::from(w), f64::from(h));
+            let (left, top, width, height) = (8.0, 14.0, w - 44.0, h - 32.0);
+            cr.set_source_rgb(0.055, 0.065, 0.075); let _ = cr.paint();
+            cr.set_line_width(1.0);
+            cr.set_source_rgba(0.75, 0.81, 0.88, 0.15);
+            for f in [100.0, 1000.0, 10000.0] {
+                let x = left + x_of(f, width);
+                cr.move_to(x, top); cr.line_to(x, top + height);
             }
-            me.phase[input].set((me.phase[input].get().0, r.selected() == 1));
-            if me.phase_on[input].get() {
-                me.upload_phase(input);
+            let span = if me.polarity[input].get() { 540.0 } else { 360.0 };
+            for degree in [0.0, -span / 2.0, -span] {
+                let y = top - degree / span * height;
+                cr.move_to(left, y); cr.line_to(left + width, y);
             }
-            me.save();
+            let _ = cr.stroke();
+            cr.set_source_rgb(0.65, 0.71, 0.76);
+            text(cr, left, h - 4.0, 9.0, "20 Hz");
+            text(cr, left + width - 25.0, h - 4.0, 9.0, "20k");
+            text(cr, left + width + 5.0, top + 3.0, 9.0, "0°");
+            text(cr, left + width + 5.0, top + height / 2.0 + 3.0, 9.0, &format!("−{:.0}", span / 2.0));
+            text(cr, left + width + 5.0, top + height + 3.0, 9.0, &format!("−{span:.0}"));
+            let coeffs = dsp::apf_coeffs(me.phase_kind(input), me.phase[input].get().0, me.polarity[input].get(), GRAPH_FS);
+            let mut previous = 0.0;
+            let mut offset = 0.0;
+            for n in 0..=200 {
+                let fraction = f64::from(n) / 200.0;
+                let phase = dsp::response(coeffs, freq_of(fraction * width, width), GRAPH_FS).1.to_degrees();
+                if n > 0 {
+                    if phase - previous > 180.0 { offset -= 360.0; }
+                    else if phase - previous < -180.0 { offset += 360.0; }
+                } else if phase > 0.0 { offset = -360.0; }
+                previous = phase;
+                let (x, y) = (left + fraction * width, top - (phase + offset) / span * height);
+                if n == 0 { cr.move_to(x, y); } else { cr.line_to(x, y); }
+            }
+            if me.phase_on[input].get() || me.polarity[input].get() { cr.set_source_rgb(0.64, 0.76, 0.87); }
+            else { cr.set_source_rgb(0.38, 0.43, 0.47); }
+            cr.set_line_width(1.6); let _ = cr.stroke();
         });
-        g.add(&order);
-        self.phase_widgets.borrow_mut().push((knob, order));
-        (pol, on, g)
+        graph.set_tooltip_text(Some("Phase response · log frequency 20 Hz–20 kHz · includes polarity inversion"));
+        row.append(&graph);
+        panel.append(&row);
+        PhaseEditor { polarity, on, knob, order, graph }
     }
+}
 
-    /// Adds the "<input> phase" (mic inputs only) and "<input> EQ" groups to `page`; returns them.
-    pub fn group(self: &Rc<Self>, page: &adw::PreferencesPage, input: usize) -> Vec<adw::PreferencesGroup> {
-        let phase = (input < MIC).then(|| self.phase_group(page, input));
-        let g = adw::PreferencesGroup::builder()
-            .title(format!("{} EQ", input_name(input as u8)))
-            .description("Saved by idmix and sent to the iD2 when it connects (the iD2 can't report its EQ).")
-            .build();
-        page.add(&g);
-        let on = adw::SwitchRow::builder().use_markup(false).title("EQ").build();
-        let me = self.clone();
-        on.connect_active_notify(move |r| {
-            if !me.loading.get() {
-                me.set_on(input, r.is_active());
-            }
-        });
-        self.switches.borrow_mut().push((input, on.clone(), phase.as_ref().map(|p| (p.0.clone(), p.1.clone()))));
-        g.add(&on);
-        g.add(&self.graph(input));
-        for band in 0..4 {
-            let expander = adw::ExpanderRow::builder().use_markup(false).title(format!("Band {}", band + 1)).build();
-            let kind = adw::ComboRow::builder()
-                .use_markup(false)
-                .title("Type")
-                .model(&gtk::StringList::new(&TYPES.map(|t| t.0)))
-                .build();
-            let me = self.clone();
-            kind.connect_selected_notify(move |r| {
-                if me.loading.get() {
-                    return;
-                }
-                if let Some(t) = TYPES.get(r.selected() as usize) {
-                    me.bands.borrow_mut()[input][band].kind = t.1;
-                    me.changed(input, band);
-                }
-            });
-            expander.add_row(&kind);
-            // Frequency on a log scale: the slider holds log10(Hz).
-            let freq = self.slider_row(&expander, "Frequency", (20f64.log10(), 20000f64.log10(), 0.005), |v| {
-                let hz = 10f64.powf(v);
-                if hz >= 1000.0 { format!("{:.2} kHz", hz / 1000.0) } else { format!("{hz:.0} Hz") }
-            });
-            let me = self.clone();
-            freq.connect_value_changed(move |s| {
-                if me.loading.get() {
-                    return;
-                }
-                me.bands.borrow_mut()[input][band].freq = 10f64.powf(s.value()).round();
-                me.changed(input, band);
-            });
-            let gain = self.slider_row(&expander, "Gain", (-GAIN_DB, GAIN_DB, 0.5), |v| format!("{v:+.1} dB"));
-            let me = self.clone();
-            gain.connect_value_changed(move |s| {
-                if me.loading.get() {
-                    return;
-                }
-                me.bands.borrow_mut()[input][band].gain_db = s.value();
-                me.changed(input, band);
-            });
-            let q = self.slider_row(&expander, "Q", (0.5, 12.0, 0.05), |v| format!("{v:.2}"));
-            let me = self.clone();
-            q.connect_value_changed(move |s| {
-                if me.loading.get() {
-                    return;
-                }
-                me.bands.borrow_mut()[input][band].q = s.value();
-                me.changed(input, band);
-            });
-            g.add(&expander);
-            self.widgets.borrow_mut().push((kind, freq, gain, q));
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn eq() -> Rc<Eq> { Eq::new(std::sync::mpsc::channel().0) }
+    #[test]
+    fn parses_numeric_fields_without_nonfinite_values() {
+        assert_eq!(parse_value("1.2k"), Some(1200.0));
+        assert_eq!(parse_value(" 250 "), Some(250.0));
+        assert_eq!(parse_value("3.5"), Some(3.5));
+        for invalid in ["NaN", "inf", "-inf", "1e999", "", "1.2kk"] { assert_eq!(parse_value(invalid), None); }
+    }
+    #[test]
+    fn graph_coordinates_round_trip_and_hit_nearest_node() {
+        for range in [3.0, 6.0, 12.0] {
+            let plot = Plot::new(1000.0, 400.0, range);
+            for freq in [20.0, 50.0, 440.0, 1000.0, 20000.0] { assert!((plot.freq(plot.x(freq)) - freq).abs() < 1e-7); }
+            for db in [-range, 0.0, range] { assert!((plot.db(plot.y(db)) - db).abs() < 1e-8); }
+            let (x, y) = plot.node(USER_BAND_DEFAULTS[2]);
+            assert_eq!(hit_test(&USER_BAND_DEFAULTS, plot, x + 5.0, y + 5.0), Some(2));
+            assert_eq!(hit_test(&USER_BAND_DEFAULTS, plot, x, y + 30.0), None);
         }
-        self.refresh();
-        phase.map(|p| p.2).into_iter().chain([g]).collect()
     }
-
-    fn slider_row(&self, parent: &adw::ExpanderRow, title: &str, range: (f64, f64, f64), fmt: fn(f64) -> String) -> gtk::Scale {
-        let s = crate::slider(range.0, range.1, range.2);
-        s.set_hexpand(true);
-        s.set_draw_value(true);
-        s.set_value_pos(gtk::PositionType::Right);
-        s.set_format_value_func(move |_, v| fmt(v));
-        let row = adw::ActionRow::builder().use_markup(false).title(title).build();
-        row.add_suffix(&s);
-        parent.add_row(&row);
-        s
+    #[test]
+    fn musical_note_names_include_octave_and_cents() {
+        assert_eq!(note_name(440.0), "A4 +0 ct");
+        assert_eq!(note_name(261.625565), "C4 +0 ct");
+        assert_eq!(note_name(440.0 * 2f64.powf(0.25 / 12.0)), "A4 +25 ct");
+    }
+    #[test]
+    fn fine_drag_and_mode_changes_keep_current_position() {
+        let plot = Plot::new(1000.0, 400.0, 3.0);
+        let start = Band { gain_db: 8.3, ..USER_BAND_DEFAULTS[1] };
+        // Changing modifiers rebases the drag at its current band, even off the visible scale.
+        for fine in [true, false] {
+            for q_mode in [true, false] {
+                assert_eq!(dragged_band(start, 0.0, 0.0, plot, fine, q_mode), start);
+            }
+        }
+        let normal = dragged_band(start, 50.0, -50.0, plot, false, false);
+        let fine = dragged_band(start, 50.0, -50.0, plot, true, false);
+        assert!(normal.freq > fine.freq && fine.freq > start.freq);
+        assert!(normal.gain_db > fine.gain_db && fine.gain_db > start.gain_db);
+        let q = dragged_band(start, 50.0, -60.0, plot, false, true);
+        assert_eq!(q.q, 4.0);
+        assert_eq!(q.freq, start.freq);
+        assert_eq!(q.gain_db, start.gain_db);
+        let cut = Band { kind: FilterType::LowPass2, ..start };
+        assert_eq!(dragged_band(cut, 0.0, -50.0, plot, false, false).gain_db, cut.gain_db);
+    }
+    #[test]
+    fn old_files_enable_all_bands_and_new_files_bypass_individual_slots() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let eq = Eq::new(tx);
+        eq.enabled[0][1].set(false);
+        eq.load_text("band 0 1 8 500 12 2\nphase 0 2 90\non 0 1 0 1\n");
+        assert!(eq.enabled.iter().flatten().all(Cell::get));
+        assert_eq!(eq.bands.borrow()[0][1].gain_db, 12.0);
+        eq.load_text("band 0 1 8 500 12 2\nbandon 0 1 0\non 0 1 0 0\n");
+        assert!(!eq.enabled[0][1].get());
+        assert!((db_at(&eq.coeffs(0), 500.0)).abs() < 1e-8);
+        eq.upload(0, 1);
+        let Cmd::EqBand { band, slot, bypass, .. } = rx.recv().unwrap() else { panic!("expected EQ upload") };
+        assert_eq!(band.kind, FilterType::Bypass);
+        assert_eq!(slot, 5);
+        assert!(!bypass);
+        eq.on[0].set(false);
+        eq.upload(0, 0);
+        assert!(matches!(rx.recv().unwrap(), Cmd::EqBand { bypass: true, .. }));
+    }
+    #[test]
+    fn loaded_values_are_safe_and_gain_reaches_twelve_db() {
+        let eq = eq();
+        eq.load_text("band 0 1 8 NaN 12 2\nband 0 2 8 999999 -50 -2\n");
+        assert_eq!(eq.bands.borrow()[0][1], USER_BAND_DEFAULTS[1]);
+        assert_eq!(eq.bands.borrow()[0][2], Band { kind: FilterType::Parametric, freq: 20000.0, gain_db: -12.0, q: 0.5 });
+        eq.set_value(0, 1, 12.0);
+        assert_eq!(eq.bands.borrow()[0][0].gain_db, 12.0);
+        assert!((db_at(&eq.coeffs(0), 20.0) - 12.0).abs() < 5.0);
     }
 }

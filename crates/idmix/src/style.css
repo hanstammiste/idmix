@@ -12,7 +12,7 @@ headerbar.band {
   background: #111111;
   color: #ffffff;
   box-shadow: none;
-  min-height: 56px;
+  min-height: 38px;
 }
 headerbar.band windowcontrols button { color: #ffffff; }
 headerbar.band .logo { font-weight: 700; font-size: 19px; letter-spacing: -0.02em; margin: 0 14px 0 6px; }
@@ -25,8 +25,8 @@ headerbar.band button.flat { color: #ffffff; }
   border-radius: 0;
   color: alpha(#ffffff, 0.55);
   font-weight: 500;
-  font-size: 14px;
-  padding: 6px 9px;
+  font-size: 12px;
+  padding: 2px 7px;
 }
 .tabs button:hover { color: #ffffff; }
 .tabs button:checked { color: #ffffff; background: none; }
@@ -38,8 +38,8 @@ headerbar.band button.flat { color: #ffffff; }
 .heading-l { font-weight: 700; font-size: 15px; }
 .hairline { border-top: 1px solid alpha(currentColor, 0.15); }
 
-.hero { font-size: 124px; font-weight: 700; letter-spacing: -0.05em; }
-.hero-unit { font-size: 22px; font-weight: 500; margin-top: 16px; }
+.hero { font-size: 64px; font-weight: 700; letter-spacing: -0.04em; }
+.hero-unit { font-size: 16px; font-weight: 500; margin-top: 10px; }
 .ticks { font-size: 11px; color: alpha(var(--window-fg-color), 0.55); }
 .small-label { font-size: 12px; font-weight: 700; }
 .dim-label-s { font-size: 11px; color: alpha(var(--window-fg-color), 0.6); }
@@ -148,9 +148,19 @@ preferencesgroup label.description { font-size: 12px; }
 button.key.key-s { min-height: 36px; font-size: 13px; padding: 0 8px; }
 
 /* Mic input channel panels. */
-.channel { padding-top: 4px; }
-button.chip.chip-l { font-size: 13px; padding: 4px 14px; }
-.segment button { font-weight: 700; font-size: 13px; padding: 6px 10px; border-radius: 0; background: none; box-shadow: none; border: 1.5px solid alpha(var(--window-fg-color), 0.35); }
+.console-row { padding: 8px 0; }
+.console-row .strip { padding: 0 8px 0 0; }
+.console-row .channel { padding-right: 12px; }
+.console-row .channel button { min-height: 22px; }
+.console-row button.key { min-height: 30px; font-size: 13px; padding: 0 10px; }
+.console-row button.key.key-s { min-height: 26px; font-size: 12px; padding: 0 6px; }
+.console-row row { min-height: 36px; }
+.console-row row .title { font-size: 12px; }
+.console-row row .subtitle { font-size: 11px; }
+.console-row list.boxed-list > row { padding: 2px 8px; }
+.console-output { min-width: 180px; }
+button.chip.chip-l { font-size: 10px; padding: 1px 5px; }
+.segment button { font-weight: 700; font-size: 11px; padding: 2px 5px; border-radius: 0; background: none; box-shadow: none; border: 1.5px solid alpha(var(--window-fg-color), 0.35); }
 .segment button:first-child { border-radius: 6px 0 0 6px; }
 .segment button:last-child { border-radius: 0 6px 6px 0; }
 .segment button:checked { background: var(--window-fg-color); color: var(--window-bg-color); border-color: var(--window-fg-color); }
@@ -167,3 +177,29 @@ button.chip.glow:checked { background-image: linear-gradient(to right, #e8a33d, 
 .segment button.punch:checked { background: #7cc4f2; border-color: #7cc4f2; color: #04121c; }
 .segment button.smooth:checked { background: #f0943a; border-color: #f0943a; color: #1c0d02; }
 .segment button.vintage:checked { background: #a77be0; border-color: #a77be0; color: #120720; }
+
+/* EQ */
+.eq-panel { background: #101419; color: #e3e8ec; border-radius: 8px; }
+.eq-header { padding: 12px 18px; border-bottom: 1px solid #30363c; }
+.eq-muted { color: #a8b2bc; font-size: 11px; }
+.eq-editor { padding: 12px 16px; border-top: 1px solid #30363c; }
+.eq-panel button { background: #252c33; color: #d8e0e7; border-color: #3b444e; box-shadow: none; min-height: 26px; padding: 2px 9px; font-size: 11px; }
+.eq-panel button:hover { background: #36414b; }
+.eq-panel button:checked { background: #d8e9ae; color: #11170b; border-color: #d8e9ae; }
+.eq-panel entry { background: #1b222a; color: #f0f3f5; border: 1px solid #424e59; border-radius: 4px; padding: 3px 7px; min-height: 26px; font-size: 13px; font-feature-settings: "tnum"; }
+.eq-panel entry:focus { border-color: #d8e9ae; }
+.eq-panel entry.error { border-color: #e2231a; }
+.eq-panel entry:disabled { color: #81909b; background: #171d23; }
+.eq-range { font-size: 10px; }
+.eq-range button { min-height: 22px; padding: 0 6px; background: #1d252d; color: #cbd4dc; }
+.eq-phase { padding: 12px 16px; border-top: 1px solid #30363c; }
+.eq-phase label { font-size: 11px; }
+.eq-phase scale { min-width: 180px; }
+.eq-phase scale trough { background: #39434c; }
+.eq-phase scale highlight { background: #a7bfd1; }
+.eq-phase scale value { color: #d5e0e9; }
+.eq-panel switch { background: #3c4650; }
+.eq-panel switch:checked { background: #e2231a; }
+.eq-panel switch slider { background: #edf1f4; }
+.eq-panel popover { color: #e3e8ec; }
+.eq-panel popover contents { background: #202830; }

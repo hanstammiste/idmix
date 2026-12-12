@@ -275,7 +275,7 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
             ink(cr, 0.8);
             text(cr, X_DEST - 70.0, y - 10.0, &format!("{:.0} dB", v.as_f64()).replace('-', "\u{2212}"), 11.0);
         }
-        hits.push((X_DEST, y, 9.0, "outputs"));
+        hits.push((X_DEST, y, 9.0, "console"));
     }
 
     // The monitor station, fed by its source, with the monitor level.
@@ -301,7 +301,7 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
     ink(cr, 0.55);
     let state = if muted { "monitor · muted" } else if dimmed { "monitor · dimmed" } else { "monitor" };
     text(cr, X_LEVEL - 30.0, y_mon + 30.0, state, 11.0);
-    hits.push((X_LEVEL, y_mon, 13.0, "monitor"));
+    hits.push((X_LEVEL, y_mon, 13.0, "console"));
 }
 
 fn station(cr: &gtk::cairo::Context, x: f64, y: f64, r: f64, live: bool, ink: &dyn Fn(&gtk::cairo::Context, f64)) {
