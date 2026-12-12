@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=idmix
+GenericName=Audio interface control
+Comment=Control panel for Audient iD interfaces (unofficial)
+Exec=idmix
+Icon=io.github.idmix
+Terminal=false
+Categories=AudioVideo;Audio;Mixer;
+Keywords=audient;id2;mixer;audio interface;
+StartupWMClass=io.github.idmix

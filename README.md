@@ -27,6 +27,8 @@ sudo udevadm trigger --action=change --subsystem-match=usb --attr-match=idVendor
 ./target/release/idmix
 ```
 
+To get an app-menu entry and `idmix` in `~/.local/bin`, run `scripts/install-local.sh` (add `--writes` to launch with changes sent to the device).
+
 The udev rule gives the logged-in user access to the iD2's USB device node. Nothing else is needed.
 
 ### Try it without an iD2
