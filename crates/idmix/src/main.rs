@@ -3,6 +3,7 @@
 mod dynamics;
 mod eq;
 mod hpf;
+mod knob;
 mod meter;
 mod mixer;
 mod prefs;
@@ -31,6 +32,8 @@ enum Binding {
     Combo(adw::ComboRow, &'static [Choice]),
     Scale(gtk::Scale),
     HpfFreq(gtk::Scale, gtk::MenuButton, gtk::Label),
+    Knob(knob::Knob),
+    CompMix(dynamics::MixControl),
     Info(adw::ActionRow, fn(Value) -> String),
     /// A large key (Mute, Dim) on the Monitor page.
     Toggle(gtk::ToggleButton),
@@ -193,6 +196,8 @@ impl Ui {
                     Binding::HpfFreq(scale, button, label) => {
                         hpf::update(scale, button, label, v.as_f64());
                     }
+                    Binding::Knob(knob) => knob.set_value(v.as_f64()),
+                    Binding::CompMix(control) => control.set_value(v.as_f64()),
                     Binding::Info(r, fmt) => r.set_subtitle(&fmt(v)),
                     Binding::Toggle(b) => b.set_active(v.as_bool()),
                     Binding::Fader(s) => s.set_value(fader_pos(v.as_f64())),
@@ -776,53 +781,11 @@ pub(crate) fn slider(min: f64, max: f64, step: f64) -> gtk::Scale {
     s
 }
 
-fn level_bar(ui: &Ui, which: MeterGroup, first: usize, last: usize) -> gtk::DrawingArea {
-    meter_widget(ui, which, first, last, gtk::Orientation::Horizontal)
-}
-
 fn meter_widget(ui: &Ui, which: MeterGroup, first: usize, last: usize, o: gtk::Orientation) -> gtk::DrawingArea {
     let m = meter::Meter::new(o);
     let area = m.area.clone();
     ui.meters.borrow_mut().push((which, first, last, m));
     area
-}
-
-fn meters(ui: &Rc<Ui>, g: &adw::PreferencesGroup, which: MeterGroup, labels: &[(&str, usize)]) {
-    for &(label, i) in labels {
-        let row = adw::ActionRow::builder().use_markup(false).title(label).build();
-        row.add_suffix(&level_bar(ui, which, i, i));
-        g.add(&row);
-    }
-}
-
-/// Output meters (Main, ALT, phones) in a window of their own, to keep them in view. The window is
-/// built once and hidden on close, so its meters stay registered only once. It isn't added to
-/// the application, so it doesn't keep idmix running after the main window closes.
-fn meters_button(ui: &Rc<Ui>) -> gtk::Button {
-    let button = gtk::Button::from_icon_name("utilities-system-monitor-symbolic");
-    button.set_tooltip_text(Some("Output meters in their own window"));
-    let window: Rc<RefCell<Option<adw::Window>>> = Rc::default();
-    let u = ui.clone();
-    button.connect_clicked(move |_| {
-        let mut w = window.borrow_mut();
-        let win = w.get_or_insert_with(|| {
-            let page = adw::PreferencesPage::new();
-            let g = group(&page, "Outputs");
-            meters(&u, &g, MeterGroup::Outputs, &[("Main L", 0), ("Main R", 1), ("ALT L", 2), ("ALT R", 3), ("Phones L", 4), ("Phones R", 5)]);
-            let view = adw::ToolbarView::new();
-            view.add_top_bar(&adw::HeaderBar::new());
-            view.set_content(Some(&page));
-            adw::Window::builder()
-                .title("idmix meters")
-                .default_width(380)
-                .default_height(420)
-                .hide_on_close(true)
-                .content(&view)
-                .build()
-        });
-        win.present();
-    });
-    button
 }
 
 fn fader_pos(db: f64) -> f64 {
@@ -857,14 +820,15 @@ fn output_fader(ui: &Rc<Ui>, title: &str, outputs: &'static [u8], meters: &[usiz
     let value = gtk::Label::builder().xalign(0.0).css_classes(["value-l"]).build();
     heading.append(&value);
     col.append(&heading);
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    let row = gtk::Box::builder().spacing(4).vexpand(true).build();
     let f = slider(0.0, 100.0, 0.5);
     taper::marks(&f, 0.0);
     f.set_orientation(gtk::Orientation::Vertical);
     f.set_inverted(true);
     f.add_css_class("fader");
     f.add_css_class("small");
-    f.set_size_request(-1, 90);
+    f.set_size_request(-1, 128);
+    f.set_vexpand(true);
     let (u, v) = (ui.clone(), value.clone());
     f.connect_value_changed(move |s| {
         let db = fader_db(s.value()).round();
@@ -877,7 +841,7 @@ fn output_fader(ui: &Rc<Ui>, title: &str, outputs: &'static [u8], meters: &[usiz
     row.append(&f);
     for &i in meters {
         let m = meter_widget(ui, MeterGroup::Outputs, i, i, gtk::Orientation::Vertical);
-        m.set_content_height(90);
+        m.set_content_height(128);
         row.append(&m);
     }
     col.append(&row);
@@ -905,9 +869,8 @@ fn monitor_row(ui: &Rc<Ui>) -> gtk::Box {
     fader.set_orientation(gtk::Orientation::Vertical);
     fader.set_inverted(true);
     fader.add_css_class("fader");
-    fader.set_size_request(-1, 110);
-    fader.set_vexpand(false);
-    left.set_valign(gtk::Align::Start);
+    fader.set_size_request(-1, 128);
+    fader.set_vexpand(true);
     taper::marks(&fader, 0.0);
     let info = gtk::Box::new(gtk::Orientation::Vertical, 6);
     info.set_hexpand(true);
@@ -936,14 +899,13 @@ fn monitor_row(ui: &Rc<Ui>) -> gtk::Box {
     fader_row.append(&fader);
     for i in 0..2 {
         let m = meter_widget(ui, MeterGroup::Outputs, i, i, gtk::Orientation::Vertical);
-        m.set_content_height(110);
+        m.set_content_height(128);
         fader_row.append(&m);
     }
     left.append(&fader_row);
     left.append(&info);
-    // The keys sit at the fader's foot; their expand mustn't stretch the page.
-    left.set_vexpand(false);
-    top.set_vexpand(false);
+    left.set_vexpand(true);
+    top.set_vexpand(true);
 
     top.append(&left);
     let listening = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).hexpand(true).build();
@@ -1044,20 +1006,20 @@ fn smartgain_settings(ui: &Rc<Ui>) -> adw::PreferencesPage {
 
 /// A mic input as a channel panel: gain fader with the input meter, the gain in big figures,
 /// 48V, mute, and the preamp's character switches as chips.
-fn channel_panel(ui: &Rc<Ui>, a: u8, detail: &gtk::Stack) -> gtk::Box {
-    let panel = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).hexpand(false).css_classes(["channel", "strip"]).build();
+fn channel_panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
+    let panel = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).width_request(224).hexpand(false).css_classes(["channel", "strip"]).build();
     let heading = gtk::Box::builder().spacing(8).build();
     heading.append(&gtk::Label::builder().label(format!("Input {}", a + 1)).xalign(0.0).hexpand(true).css_classes(["heading-l"]).build());
-    heading.append(&detail_button(detail, &format!("input-{a}"), "Processing"));
     panel.append(&heading);
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let row = gtk::Box::builder().spacing(8).vexpand(true).build();
     let fader_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     let gain = slider(0.0, 75.0, 1.0);
     gain.set_orientation(gtk::Orientation::Vertical);
     gain.set_inverted(true);
     gain.add_css_class("fader");
     gain.add_css_class("small");
-    gain.set_size_request(-1, 140);
+    gain.set_size_request(-1, 128);
+    gain.set_vexpand(true);
     for v in [0.0, 20.0, 40.0, 60.0, 75.0] {
         gain.add_mark(v, gtk::PositionType::Left, Some(&format!("{v:.0}")));
     }
@@ -1070,7 +1032,7 @@ fn channel_panel(ui: &Rc<Ui>, a: u8, detail: &gtk::Stack) -> gtk::Box {
     ui.bind(Ctl::Gain(a), Binding::Scale(gain.clone()));
     fader_row.append(&gain);
     let m = meter_widget(ui, MeterGroup::Inputs, a as usize, a as usize, gtk::Orientation::Vertical);
-    m.set_content_height(140);
+    m.set_content_height(128);
     fader_row.append(&m);
     row.append(&fader_row);
 
@@ -1084,7 +1046,8 @@ fn channel_panel(ui: &Rc<Ui>, a: u8, detail: &gtk::Stack) -> gtk::Box {
     mute.connect_toggled(move |b| u.send(Ctl::InMute(a), Value::Bool(b.is_active())));
     ui.bind(Ctl::InMute(a), Binding::Toggle(mute.clone()));
     side.append(&mute);
-    let chips = gtk::Box::builder().spacing(4).build();
+    let chips = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
+    let character = gtk::Box::builder().spacing(4).homogeneous(true).build();
     // GLOW, as on the hardware: HMX and LIFT together.
     let glow = gtk::ToggleButton::builder().label("GLOW").tooltip_text("HMX and LIFT together").css_classes(["chip", "chip-l", "glow"]).build();
     let u = ui.clone();
@@ -1093,7 +1056,7 @@ fn channel_panel(ui: &Rc<Ui>, a: u8, detail: &gtk::Stack) -> gtk::Box {
         u.send(Ctl::Lift(a), Value::Bool(b.is_active()));
     });
     ui.glow.borrow_mut().push((a, glow.clone()));
-    chips.append(&glow);
+    character.append(&glow);
     for (label, ctl, tip) in [
         ("HMX", Ctl::Hmx(a), "Harmonic saturation"),
         ("LIFT", Ctl::Lift(a), "High-frequency lift"),
@@ -1103,12 +1066,16 @@ fn channel_panel(ui: &Rc<Ui>, a: u8, detail: &gtk::Stack) -> gtk::Box {
         let u = ui.clone();
         b.connect_toggled(move |b| u.send(ctl, Value::Bool(b.is_active())));
         ui.bind(ctl, Binding::Toggle(b.clone()));
-        chips.append(&b);
         if ctl == Ctl::Hpf(a) {
-            chips.append(&hpf::freq_control(ui, a));
+            let filter = gtk::Box::builder().spacing(4).build();
+            filter.append(&b);
+            filter.append(&hpf::freq_control(ui, a));
+            chips.append(&filter);
+        } else {
+            character.append(&b);
         }
     }
-    panel.append(&chips);
+    chips.prepend(&character);
     let seg = gtk::Box::builder().tooltip_text("ORBIT preamp impedance").css_classes(["linked", "segment"]).build();
     let mut first: Option<gtk::ToggleButton> = None;
     let mut items = Vec::new();
@@ -1129,6 +1096,7 @@ fn channel_panel(ui: &Rc<Ui>, a: u8, detail: &gtk::Stack) -> gtk::Box {
     ui.bind(Ctl::Impedance(a), Binding::Segment(items));
     row.append(&side);
     panel.append(&row);
+    panel.append(&chips);
     panel.append(&seg);
     let trim = adw::PreferencesGroup::new();
     trim.set_tooltip_text(Some("Digital preamp trim"));
@@ -1173,26 +1141,22 @@ fn processing(ui: &Rc<Ui>, a: u8) -> gtk::Box {
 }
 
 fn inputs_row(ui: &Rc<Ui>, detail: &gtk::Stack) -> gtk::Box {
-    let preamps = gtk::Box::builder().spacing(12).margin_top(8).margin_bottom(8).margin_start(8).margin_end(8).build();
-    for a in 0..controls::MIC_INPUTS {
-        preamps.append(&channel_panel(ui, a, detail));
-    }
-    let preamp = gtk::Popover::builder().child(&preamps).build();
     let (row, reverb) = ui.mixer.page(
         &|a, b| meter_widget(ui, MeterGroup::Inputs, a, b, gtk::Orientation::Vertical),
         &|a, b| meter_widget(ui, MeterGroup::Mixes, a, b, gtk::Orientation::Vertical),
-        &|inputs| {
-            let controls = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).height_request(44).build();
+        &|inputs, container| {
+            let mic = inputs[0] < controls::MIC_INPUTS as usize;
+            let controls = gtk::Box::builder().orientation(if mic { gtk::Orientation::Vertical } else { gtk::Orientation::Horizontal }).spacing(2).height_request(24).halign(gtk::Align::Center).build();
             for &i in inputs.iter().filter(|&&i| i < controls::INPUTS as usize) {
                 let buttons = gtk::Box::builder().spacing(2).halign(gtk::Align::Center).build();
                 if i < controls::MIC_INPUTS as usize {
-                    let b = gtk::MenuButton::builder().label(format!("Pre {}", i + 1)).css_classes(["strip-tool"]).build();
-                    let p = preamp.clone();
-                    b.set_create_popup_func(move |b| {
-                        if let Some(old) = p.parent().and_downcast::<gtk::MenuButton>() {
-                            old.set_popover(gtk::Popover::NONE);
-                        }
-                        b.set_popover(Some(&p));
+                    let b = gtk::ToggleButton::builder().label(format!("Pre {}", i + 1)).css_classes(["strip-tool"]).build();
+                    let panel = channel_panel(ui, i as u8);
+                    panel.set_visible(false);
+                    container.append(&panel);
+                    let p = panel.downgrade();
+                    b.connect_toggled(move |b| {
+                        if let Some(p) = p.upgrade() { p.set_visible(b.is_active()); }
                     });
                     buttons.append(&b);
                 }
@@ -1219,7 +1183,7 @@ fn inputs_row(ui: &Rc<Ui>, detail: &gtk::Stack) -> gtk::Box {
 
 fn console_page(ui: &Rc<Ui>) -> gtk::Stack {
     let detail = gtk::Stack::builder().hhomogeneous(false).vhomogeneous(false).build();
-    let board = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(0).valign(gtk::Align::Start)
+    let board = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(0).vexpand(true)
         .margin_start(12).margin_end(12).build();
     for (label, content) in [
         ("INPUTS", inputs_row(ui, &detail)),
@@ -1236,6 +1200,8 @@ fn console_page(ui: &Rc<Ui>) -> gtk::Stack {
             rail.append(&detail_button(&detail, "smartgain", "SmartGain"));
         }
         content.set_hexpand(true);
+        content.set_vexpand(true);
+        row.set_vexpand(true);
         row.append(&rail);
         row.append(&content);
         board.append(&row);
@@ -1392,7 +1358,6 @@ fn build(app: &adw::Application) {
     header.pack_start(&gtk::Label::builder().label("idmix").css_classes(["logo"]).build());
     header.pack_start(&switcher);
     header.pack_end(&ui.band_status);
-    header.pack_end(&meters_button(&ui));
     let view = adw::ToolbarView::new();
     view.add_top_bar(&header);
     ui.banner.set_revealed(!session::writes_enabled());

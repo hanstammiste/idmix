@@ -99,3 +99,12 @@ pub fn set_meter_zones(z: &crate::meter::Zones) {
         set(k, &c.to_str());
     }
 }
+
+pub fn compressor_mix(input: u8) -> f64 {
+    get(&format!("compressor_mix_{input}")).and_then(|v| v.parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v > 0.0 && *v <= 1.0).unwrap_or(1.0)
+}
+
+pub fn set_compressor_mix(input: u8, mix: f64) {
+    set(&format!("compressor_mix_{input}"), &mix.to_string());
+}

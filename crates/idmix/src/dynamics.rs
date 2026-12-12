@@ -9,6 +9,35 @@ use adw::prelude::*;
 use idmix_core::controls::{self, Ctl, Value};
 
 use crate::{Binding, Ui};
+use crate::knob::Knob;
+
+pub struct MixControl {
+    knob: Knob,
+    switch: gtk::Switch,
+    state: gtk::Label,
+    graph: gtk::DrawingArea,
+    last: Rc<Cell<f64>>,
+    initialized: Cell<bool>,
+    ui: std::rc::Weak<Ui>,
+    input: u8,
+}
+
+impl MixControl {
+    pub fn set_value(&self, mix: f64) {
+        if !self.initialized.replace(true) && self.ui.upgrade().is_some_and(|ui| !ui.demo.get()) {
+            self.last.set(crate::prefs::compressor_mix(self.input));
+        }
+        self.knob.set_value(mix);
+        self.switch.set_active(mix > 0.0);
+        self.state.set_label(if mix > 0.0 { "ON" } else { "OFF" });
+        self.graph.set_opacity(if mix > 0.0 { 1.0 } else { 0.4 });
+        if mix > 0.0 && self.last.replace(mix) != mix
+            && self.ui.upgrade().is_some_and(|ui| !ui.demo.get())
+        {
+            crate::prefs::set_compressor_mix(self.input, mix);
+        }
+    }
+}
 
 const IN_LO: f64 = -60.0;
 const OUT_LO: f64 = -60.0;
@@ -24,7 +53,13 @@ fn transfer(inp: f64, thr: f64, ratio: f64, makeup: f64, mix: f64) -> f64 {
 
 pub fn panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
     let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).hexpand(true).build();
-    col.append(&gtk::Label::builder().label("Compressor").xalign(0.0).css_classes(["heading-l"]).build());
+    let header = gtk::Box::builder().spacing(10).css_classes(["comp-header"]).build();
+    header.append(&gtk::Label::builder().label("Compressor").xalign(0.0).hexpand(true).css_classes(["heading-l"]).build());
+    let state = gtk::Label::builder().label("OFF").css_classes(["comp-state"]).build();
+    let switch = gtk::Switch::builder().valign(gtk::Align::Center).tooltip_text("Enable compressor · restores the last nonzero mix").build();
+    header.append(&state);
+    header.append(&switch);
+    col.append(&header);
     let area = gtk::DrawingArea::builder().content_height(230).hexpand(true).build();
     // While dragging, the curve follows the pointer until the device confirms the values.
     let pending: Rc<Cell<Option<(f64, f64)>>> = Rc::default();
@@ -150,13 +185,39 @@ pub fn panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
     }
     ui.bind(Ctl::CompRatio(a), Binding::Segment(items));
     col.append(&ratios);
-    let g = adw::PreferencesGroup::new();
-    crate::knob(ui, &g, "Mix (0 % = off)", Ctl::CompMix(a), (0.0, 1.0, 0.01), |v| {
-        if v <= 0.0 { "off".into() } else { format!("{:.0} %", v * 100.0) }
+    let knobs = gtk::Box::builder().spacing(4).homogeneous(true).css_classes(["comp-knobs"]).build();
+    for (caption, ctl, min, max, default, log, step, fmt) in [
+        ("Threshold", Ctl::CompThreshold(a), -60.0, 0.0, -18.0, false, 0.5, (|v| format!("{v:.1} dB")) as fn(f64) -> String),
+        ("Makeup", Ctl::CompMakeup(a), 0.0, 12.0, 0.0, false, 0.5, (|v| format!("{v:.1} dB")) as fn(f64) -> String),
+        ("Attack", Ctl::CompAttack(a), 3.4, 1000.0, 10.0, true, 0.5, (|v| format!("{v:.1} ms")) as fn(f64) -> String),
+        ("Release", Ctl::CompRelease(a), 3.4, 10000.0, 100.0, true, 1.0, (|v| format!("{v:.0} ms")) as fn(f64) -> String),
+    ] {
+        let knob = Knob::new(caption, min, max, default, log, fmt);
+        knob.set_value(ui.values.borrow().get(&ctl).map_or(default, |v| v.as_f64()));
+        let u = ui.clone();
+        knob.connect_changed(move |v| u.send(ctl, Value::Real((v / step).round() * step)));
+        knobs.append(&knob.root);
+        ui.bind(ctl, Binding::Knob(knob));
+    }
+    let mix = Knob::new("Mix", 0.0, 1.0, 1.0, false, |v| format!("{:.0} %", v * 100.0));
+    let u = ui.clone();
+    mix.connect_changed(move |v| u.send(Ctl::CompMix(a), Value::Real((v * 100.0).round() / 100.0)));
+    knobs.append(&mix.root);
+    col.append(&knobs);
+    let last = Rc::new(Cell::new(1.0));
+    mix.set_value(0.0);
+    area.set_opacity(0.4);
+    let control = MixControl { knob: mix, switch: switch.clone(), state, graph: area, last: last.clone(), initialized: Cell::new(false), ui: Rc::downgrade(ui), input: a };
+    if let Some(value) = ui.values.borrow().get(&Ctl::CompMix(a)) {
+        control.set_value(value.as_f64());
+    }
+    let u = ui.clone();
+    switch.connect_active_notify(move |s| {
+        if !u.updating.get() {
+            u.send(Ctl::CompMix(a), Value::Real(if s.is_active() { last.get() } else { 0.0 }));
+        }
     });
-    crate::knob(ui, &g, "Attack", Ctl::CompAttack(a), (3.4, 1000.0, 0.5), |v| format!("{v:.1} ms"));
-    crate::knob(ui, &g, "Release", Ctl::CompRelease(a), (3.4, 10000.0, 1.0), |v| format!("{v:.0} ms"));
-    col.append(&g);
+    ui.bind(Ctl::CompMix(a), Binding::CompMix(control));
     col
 }
 

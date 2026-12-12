@@ -37,7 +37,8 @@ struct Editor {
     graph: gtk::DrawingArea,
     title: gtk::Label,
     types: Vec<gtk::ToggleButton>,
-    fields: [gtk::Entry; 3],
+    fields: [crate::knob::Knob; 3],
+    bands: [gtk::ToggleButton; 4],
     enabled: gtk::ToggleButton,
     on: gtk::Switch,
     phase: Option<PhaseEditor>,
@@ -45,7 +46,7 @@ struct Editor {
 struct PhaseEditor {
     polarity: gtk::ToggleButton,
     on: gtk::Switch,
-    knob: gtk::Scale,
+    knob: crate::knob::Knob,
     order: gtk::DropDown,
     graph: gtk::DrawingArea,
 }
@@ -271,11 +272,17 @@ impl Eq {
             let b = self.bands.borrow()[i][n];
             e.title.set_label(&format!("Band {}", n + 1));
             for (button, t) in e.types.iter().zip(TYPES) { button.set_active(t.1 == b.kind); }
-            e.fields[0].set_text(&format!("{:.0}", b.freq));
-            e.fields[1].set_text(&if has_gain(b.kind) { format!("{:+.1}", b.gain_db) } else { "No gain".to_owned() });
-            e.fields[1].set_sensitive(has_gain(b.kind));
-            e.fields[1].set_tooltip_text(Some(if has_gain(b.kind) { "Gain in dB · Enter applies" } else { "No gain for cut filters" }));
-            e.fields[2].set_text(&format!("{:.2}", b.q));
+            e.fields[0].set_value(b.freq);
+            e.fields[1].set_value(b.gain_db);
+            e.fields[1].root.set_sensitive(has_gain(b.kind));
+            e.fields[1].root.set_tooltip_text(Some(if has_gain(b.kind) { "Gain in dB" } else { "No gain for cut filters" }));
+            e.fields[2].set_value(b.q);
+            for (band, chip) in e.bands.iter().enumerate() {
+                chip.set_active(band == n);
+                chip.set_label(&format!("{}  {}", band + 1, if self.enabled[i][band].get() { "On" } else { "Off" }));
+                if self.enabled[i][band].get() { chip.remove_css_class("eq-band-off"); }
+                else { chip.add_css_class("eq-band-off"); }
+            }
             e.enabled.set_active(self.enabled[i][n].get());
             e.enabled.set_label(if self.enabled[i][n].get() { "Enabled" } else { "Disabled" });
             e.on.set_active(self.on[i].get());
@@ -377,61 +384,47 @@ impl Eq {
         });
         shape_row.append(&enabled);
         editor.append(&shape_row);
-        let numbers = gtk::Box::new(gtk::Orientation::Horizontal, 16);
-        let fields = std::array::from_fn(|field| {
-            let column = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            column.set_hexpand(true);
-            let label = gtk::Label::new(Some(["Frequency  Hz", "Gain  dB", "Q"][field]));
-            label.add_css_class("eq-muted");
-            column.append(&label);
-            let entry = self.value_field(input, field);
-            column.append(&entry);
-            numbers.append(&column);
-            entry
-        });
+        let numbers = gtk::Box::new(gtk::Orientation::Horizontal, 24);
+        numbers.set_halign(gtk::Align::Center);
+        let fields = [
+            crate::knob::Knob::new("Frequency", 20.0, 20000.0, 1000.0, true, |v| if v >= 1000.0 { format!("{:.2} kHz", v / 1000.0) } else { format!("{v:.0} Hz") }),
+            crate::knob::Knob::new("Gain", -12.0, 12.0, 0.0, false, |v| format!("{v:+.1} dB")),
+            crate::knob::Knob::new("Q", 0.5, 12.0, 2.0, true, |v| format!("{v:.2}")),
+        ].map(|knob| knob.editable(parse_value));
+        for (field, knob) in fields.iter().enumerate() {
+            let me = self.clone();
+            knob.connect_changed(move |v| me.set_value(input, field, v));
+            numbers.append(&knob.root);
+        }
         let reset = gtk::Button::with_label("Reset");
         let me = self.clone();
         reset.connect_clicked(move |_| me.reset(input, me.selected[input].get()));
+        reset.set_valign(gtk::Align::Center);
         numbers.append(&reset);
         editor.append(&numbers);
         panel.append(&editor);
         let phase = (input < MIC).then(|| self.phase_editor(input, &panel));
-        self.editors.borrow_mut().push(Editor { input, graph, title, types, fields, enabled, on, phase });
+        let band_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        band_bar.add_css_class("eq-band-bar");
+        band_bar.set_halign(gtk::Align::Center);
+        let bands = std::array::from_fn(|n| {
+            let chip = gtk::ToggleButton::new();
+            chip.add_css_class("eq-band-chip");
+            chip.add_css_class(&format!("eq-band-{}", n + 1));
+            chip.set_tooltip_text(Some(&format!("Select band {}", n + 1)));
+            let me = self.clone();
+            chip.connect_clicked(move |_| {
+                if me.loading.get() { return; }
+                me.selected[input].set(n);
+                me.refresh();
+            });
+            band_bar.append(&chip);
+            chip
+        });
+        panel.append(&band_bar);
+        self.editors.borrow_mut().push(Editor { input, graph, title, types, fields, bands, enabled, on, phase });
         self.refresh();
         panel
-    }
-    fn value_field(self: &Rc<Self>, input: usize, field: usize) -> gtk::Entry {
-        let entry = gtk::Entry::builder().width_chars(7).max_width_chars(8).hexpand(true).build();
-        entry.set_tooltip_text(Some("Type a value (250 or 1.2k), then Enter · ↑/↓ or wheel to step · Shift for fine steps"));
-        let me = self.clone();
-        entry.connect_activate(move |e| {
-            if let Some(v) = parse_value(&e.text()) {
-                e.remove_css_class("error");
-                me.set_value(input, field, v);
-            } else {
-                e.add_css_class("error");
-                e.set_tooltip_text(Some("Enter a finite number, for example 250, 1.2k or 3.5"));
-            }
-        });
-        let key = gtk::EventControllerKey::new();
-        let me = self.clone();
-        key.connect_key_pressed(move |_, key, _, state| {
-            let direction = match key {
-                gtk::gdk::Key::Up => 1.0, gtk::gdk::Key::Down => -1.0,
-                _ => return gtk::glib::Propagation::Proceed,
-            };
-            me.step_value(input, field, direction, state.contains(gtk::gdk::ModifierType::SHIFT_MASK));
-            gtk::glib::Propagation::Stop
-        });
-        entry.add_controller(key);
-        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
-        let me = self.clone();
-        scroll.connect_scroll(move |c, _, dy| {
-            me.step_value(input, field, -dy, c.current_event_state().contains(gtk::gdk::ModifierType::SHIFT_MASK));
-            gtk::glib::Propagation::Stop
-        });
-        entry.add_controller(scroll);
-        entry
     }
     fn set_value(&self, input: usize, field: usize, value: f64) {
         let n = self.selected[input].get();
@@ -458,7 +451,7 @@ impl Eq {
     }
 
     fn graph(self: &Rc<Self>, input: usize) -> gtk::DrawingArea {
-        let area = gtk::DrawingArea::builder().content_height(300).hexpand(true).vexpand(true).focusable(true).build();
+        let area = gtk::DrawingArea::builder().content_height(240).hexpand(true).vexpand(true).focusable(true).build();
         area.set_tooltip_text(Some("Drag a node: frequency + gain · Shift: fine drag · Ctrl/Alt + vertical drag or wheel over node: Q\nDouble-click node: reset · Double-click empty graph: enable a disabled bell\nRight-click node: band menu · Arrow keys: nudge selected band · Tab/Shift+Tab: cycle bands · Escape: leave graph"));
         let pointer = Rc::new(Cell::new(None::<(f64, f64)>));
         let (me, p) = (self.clone(), pointer.clone());
@@ -750,19 +743,14 @@ impl Eq {
         });
         switches.append(&order);
         controls.append(&switches);
-        let knob = crate::slider(0.0, 180.0, 1.0);
-        knob.set_hexpand(true);
-        knob.set_draw_value(true);
-        knob.set_value_pos(gtk::PositionType::Right);
-        knob.set_format_value_func(|_, v| format!("{v:.0}°"));
-        knob.set_tooltip_text(Some("Variable phase · 0–180 degrees"));
+        let knob = crate::knob::Knob::new("Phase", 0.0, 180.0, 90.0, false, |v| format!("{v:.0}°")).editable(parse_value);
         let me = self.clone();
-        knob.connect_value_changed(move |s| {
+        knob.connect_changed(move |v| {
             if me.loading.get() { return; }
-            me.phase[input].set((s.value().round(), me.phase[input].get().1));
+            me.phase[input].set((v.round(), me.phase[input].get().1));
             me.phase_changed(input);
         });
-        controls.append(&knob);
+        controls.append(&knob.root);
         row.append(&controls);
         let graph = gtk::DrawingArea::builder().content_width(220).content_height(90).hexpand(true).build();
         let me = self.clone();

@@ -110,9 +110,6 @@ button.strip-tool, .strip-tool button { min-height: 18px; padding: 0 4px; font-s
 scale.pan { padding: 4px 8px; }
 scale.pan trough { min-height: 3px; background: alpha(currentColor, 0.15); }
 scale.pan slider { opacity: 0; min-width: 0; min-height: 0; margin: 0; border: 0; }
-scale.reverb-dial { min-width: 26px; min-height: 26px; padding: 0; }
-scale.reverb-dial contents, scale.reverb-dial trough, scale.reverb-dial slider, scale.reverb-dial highlight { opacity: 0; min-width: 0; min-height: 0; margin: 0; padding: 0; border: 0; }
-scale.reverb-dial:focus-visible { outline: 1px solid #f59e0b; border-radius: 50%; }
 .strip .name { font-weight: 700; font-size: 13px; }
 .strip .sub { font-size: 11px; color: alpha(var(--window-fg-color), 0.6); }
 .strip .value { font-weight: 700; font-size: 13px; }
@@ -127,7 +124,7 @@ button.chip { font-size: 11px; font-weight: 700; padding: 1px 9px; min-height: 0
 button.chip:checked { background: var(--window-fg-color); border-color: var(--window-fg-color); color: var(--window-bg-color); }
 /* Half-cap margins put the centre line, rather than the bottom edge, on the value. */
 scale.fader.small slider { min-width: 30px; min-height: 16px; margin: -10px -14px; background-image: linear-gradient(to bottom, transparent 7px, #e2231a 7px, #e2231a 9px, transparent 9px); }
-scale.fader.small mark label { font-size: 8px; }
+scale.fader.small mark label { font-size: 10px; }
 scale.fader.small mark indicator { min-width: 3px; }
 .board-main scale.fader highlight { background: #e2231a; }
 .board-a scale.fader highlight { background: #0a6fd6; }
@@ -159,9 +156,10 @@ preferencesgroup label.description { font-size: 12px; }
 button.key.key-s { min-height: 36px; font-size: 13px; padding: 0 8px; }
 
 /* Mic input channel panels. */
-.console-row { padding: 8px 0; }
+.console-row { padding: 4px 0; }
 .console-row .strip { padding: 3px 4px; }
-.console-row .channel { padding-right: 12px; }
+.console-row .channel { padding: 6px 12px; background: alpha(currentColor, 0.035); }
+button.strip-tool:checked { background: var(--window-fg-color); color: var(--window-bg-color); }
 .console-row .channel button { min-height: 22px; }
 .console-row button.strip-tool, .console-row .strip-tool button { min-height: 18px; padding: 0 4px; font-size: 10px; }
 .console-row button.key { min-height: 30px; font-size: 13px; padding: 0 10px; }
@@ -206,12 +204,27 @@ button.chip.glow:checked { background-image: linear-gradient(to right, #e8a33d, 
 .eq-range button { min-height: 22px; padding: 0 6px; background: #1d252d; color: #cbd4dc; }
 .eq-phase { padding: 12px 16px; border-top: 1px solid #30363c; }
 .eq-phase label { font-size: 11px; }
-.eq-phase scale { min-width: 180px; }
-.eq-phase scale trough { background: #39434c; }
-.eq-phase scale highlight { background: #a7bfd1; }
-.eq-phase scale value { color: #d5e0e9; }
 .eq-panel switch { background: #3c4650; }
 .eq-panel switch:checked { background: #e2231a; }
 .eq-panel switch slider { background: #edf1f4; }
 .eq-panel popover { color: #e3e8ec; }
 .eq-panel popover contents { background: #202830; }
+.knob-control { min-width: 80px; }
+.knob-control:disabled { opacity: 0.4; }
+.knob-caption { font-size: 11px; font-weight: 600; }
+.knob-value { font-size: 12px; font-weight: 700; font-feature-settings: "tnum"; }
+.knob-compact { min-width: 42px; }
+.eq-band-bar { padding: 8px 16px; }
+.eq-panel .eq-band-chip { min-width: 58px; border-radius: 20px; font-weight: 700; }
+.eq-panel .eq-band-1, .eq-panel .eq-band-1:checked { color: #ffa83d; }
+.eq-panel .eq-band-2, .eq-panel .eq-band-2:checked { color: #5cdb8c; }
+.eq-panel .eq-band-3, .eq-panel .eq-band-3:checked { color: #57adff; }
+.eq-panel .eq-band-4, .eq-panel .eq-band-4:checked { color: #d985f5; }
+.eq-panel .eq-band-chip:checked { background: #36414b; border-color: currentColor; }
+.eq-panel .eq-band-off { opacity: 0.65; }
+.comp-header { padding-bottom: 4px; }
+.comp-header switch:checked { background: #e2231a; }
+.comp-state { font-size: 11px; font-weight: 800; }
+.comp-knobs { padding-top: 6px; }
+.comp-knobs .knob-control { min-width: 60px; }
+.comp-knobs .knob-value { font-size: 11px; }

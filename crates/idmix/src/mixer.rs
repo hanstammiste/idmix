@@ -97,14 +97,15 @@ pub struct Mixer {
 }
 
 /// A vertical console fader over `taper` positions.
-fn fader() -> gtk::Scale {
+fn fader(max: f64) -> gtk::Scale {
     let s = crate::slider(0.0, 100.0, 0.5);
     s.set_orientation(gtk::Orientation::Vertical);
     s.set_inverted(true);
     s.add_css_class("fader");
     s.add_css_class("small");
-    s.set_size_request(-1, 112);
-    crate::taper::marks(&s, FADER_MAX);
+    s.set_size_request(-1, 128);
+    s.set_vexpand(true);
+    crate::taper::marks(&s, max);
     s
 }
 
@@ -598,17 +599,19 @@ impl Mixer {
         q: usize,
         inputs: &'static [usize],
         meter: gtk::DrawingArea,
-        extras: &dyn Fn(&'static [usize]) -> gtk::Box,
+        extras: &dyn Fn(&'static [usize], &gtk::Box) -> gtk::Box,
         with_pan: bool,
         with_link: bool,
     ) -> StripW {
+        let container = gtk::Box::builder().hexpand(true).build();
         let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).width_request(84).hexpand(true).css_classes(["strip"]).build();
+        container.append(&root);
         let name = gtk::Label::builder().css_classes(["name"]).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(12).build();
         let sub = gtk::Label::builder().css_classes(["sub"]).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(13).build();
         self.renamable(q, &name);
         root.append(&name);
         root.append(&sub);
-        root.append(&extras(inputs));
+        root.append(&extras(inputs, &container));
         let link = with_link.then(|| toggle("Stereo", "Stereo pair (applies to every mix)", "chip"));
         if let Some(l) = &link {
             l.set_halign(gtk::Align::Center);
@@ -660,9 +663,9 @@ impl Mixer {
         ms.set_height_request(24);
         root.append(&ms);
         // Every strip's fader sits at the same baseline (the master has no link or M/S rows).
-        let row = gtk::Box::builder().spacing(4).halign(gtk::Align::Center).vexpand(true).valign(gtk::Align::End).build();
-        let f = fader();
-        meter.set_content_height(112);
+        let row = gtk::Box::builder().spacing(4).halign(gtk::Align::Center).vexpand(true).build();
+        let f = fader(FADER_MAX);
+        meter.set_content_height(128);
         meter.set_valign(gtk::Align::Fill);
         row.append(&f);
         row.append(&meter);
@@ -690,7 +693,7 @@ impl Mixer {
             }
             me.refresh_pair(q);
         });
-        let reverb = (inputs[0] < REVERB_INPUTS).then(|| {
+        let reverb = (mix != REVERB && inputs[0] < REVERB_INPUTS).then(|| {
             let adj = gtk::Adjustment::new(0.0, 0.0, 100.0, 0.5, 5.0, 0.0);
             root.append(&crate::strip_controls::reverb(&adj));
             let me = self.clone();
@@ -706,14 +709,14 @@ impl Mixer {
             });
             adj
         });
-        if reverb.is_none() {
-            root.append(&gtk::Box::builder().height_request(26).build());
+        if mix != REVERB && reverb.is_none() {
+            root.append(&gtk::Box::builder().height_request(28).build());
         }
-        StripW { root, name, sub, link, pan, mute, solo, fader: f, value, reverb, input: inputs[0] }
+        StripW { root: container, name, sub, link, pan, mute, solo, fader: f, value, reverb, input: inputs[0] }
     }
 
     /// A pair's strips in one mix, appended to `board`.
-    fn pair(self: &Rc<Self>, mix: usize, q: usize, board: &gtk::Box, meter: &dyn Fn(usize, usize) -> gtk::DrawingArea, extras: &dyn Fn(&'static [usize]) -> gtk::Box) -> PairW {
+    fn pair(self: &Rc<Self>, mix: usize, q: usize, board: &gtk::Box, meter: &dyn Fn(usize, usize) -> gtk::DrawingArea, extras: &dyn Fn(&'static [usize], &gtk::Box) -> gtk::Box) -> PairW {
         // `inputs` slices must live as long as the closures; pairs are fixed, so leak-free statics.
         static BOTH: [[usize; 2]; PAIRS] = {
             let mut a = [[0; 2]; PAIRS];
@@ -747,18 +750,18 @@ impl Mixer {
 
     /// The master strip of a fader mix (Main's isn't adjustable, as in the vendor app).
     fn master(self: &Rc<Self>, mix: usize, board: &gtk::Box, mix_meter: &dyn Fn(usize, usize) -> gtk::DrawingArea) {
-        let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).css_classes(["strip", "master"]).build();
+        let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).css_classes(["strip", "master"]).build();
         root.append(&gtk::Label::builder().label(["Main", "Mix A", "Mix B"][mix]).css_classes(["name"]).build());
         root.append(&gtk::Label::builder().label("master").css_classes(["sub"]).build());
-        let row = gtk::Box::builder().spacing(4).halign(gtk::Align::Center).vexpand(true).valign(gtk::Align::End).build();
-        let f = fader();
-        f.clear_marks();
-        crate::taper::marks(&f, 0.0);
+        // Match the input strips' tool, link, pan and M/S rows.
+        root.append(&gtk::Box::builder().height_request(100).build());
+        let row = gtk::Box::builder().spacing(4).halign(gtk::Align::Center).vexpand(true).build();
+        let f = fader(0.0);
         f.set_sensitive(mix != MAIN);
         row.append(&f);
         for side in 0..2 {
             let m = mix_meter(2 * mix + side, 2 * mix + side);
-            m.set_content_height(112);
+            m.set_content_height(128);
             row.append(&m);
         }
         root.append(&row);
@@ -773,6 +776,7 @@ impl Mixer {
                 me.send(Ctl::MixMaster(2 * mix as u8 + 1), db);
             }
         });
+        root.append(&gtk::Box::builder().height_request(28).build());
         board.append(&root);
         self.masters.borrow_mut().push(f);
     }
@@ -782,7 +786,7 @@ impl Mixer {
         self: &Rc<Self>,
         meter: &dyn Fn(usize, usize) -> gtk::DrawingArea,
         mix_meter: &dyn Fn(usize, usize) -> gtk::DrawingArea,
-        extras: &dyn Fn(&'static [usize]) -> gtk::Box,
+        extras: &dyn Fn(&'static [usize], &gtk::Box) -> gtk::Box,
     ) -> (gtk::Box, gtk::Box) {
         let stack = gtk::Stack::builder().hhomogeneous(false).vhomogeneous(false).hexpand(true).build();
         let rail = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).margin_start(8).build();
@@ -801,7 +805,7 @@ impl Mixer {
                 self.master(m, &board, mix_meter);
                 all_pairs.push(pairs);
             }
-            let scroll = gtk::ScrolledWindow::builder().child(&board).vscrollbar_policy(gtk::PolicyType::Never).hexpand(true).propagate_natural_height(true).build();
+            let scroll = gtk::ScrolledWindow::builder().child(&board).vscrollbar_policy(gtk::PolicyType::Never).hexpand(true).vexpand(true).propagate_natural_height(true).build();
             section.append(&scroll);
             if m == REVERB {
                 section.append(&reverb_settings);
@@ -823,8 +827,7 @@ impl Mixer {
         }
         if let Some(b) = &group { b.set_active(true); }
         let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        body.set_vexpand(false);
-        body.set_valign(gtk::Align::Start);
+        body.set_vexpand(true);
         body.append(&stack);
         body.append(&rail);
         *self.pairs.borrow_mut() = all_pairs;
