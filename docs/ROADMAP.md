@@ -45,6 +45,9 @@
 - EQ redesigned in the FabFilter Pro-Q 4 style (dark graph, range selector, per-band enable,
   right-click menu, type-in band editor, phase panel with response curve); gain is now ±12 dB
   (GitHub issue 1), untested on the device. Maybe later: piano strip under the graph.
+- Sync-on-connect dialog: the sync icon (`emblem-synchronizing-symbolic` status page) renders
+  blurry, use a crisp symbolic/own icon; and list what actually differs per control (name, value
+  on the iD2 vs the value idmix saved), not just that something differs.
 - Signal map: hide Dig rows the optical mode/rate doesn't carry (the Console does).
 - Other MK3 models (iD1, iD2+, iD4, iD8…): a per-model device table (USB IDs, channel counts,
   features) from the research; label them untested.
