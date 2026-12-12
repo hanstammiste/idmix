@@ -60,7 +60,7 @@ pub fn panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
     header.append(&state);
     header.append(&switch);
     col.append(&header);
-    let area = gtk::DrawingArea::builder().content_height(230).hexpand(true).build();
+    let area = gtk::DrawingArea::builder().content_height(140).hexpand(true).vexpand(true).build();
     // While dragging, the curve follows the pointer until the device confirms the values.
     let pending: Rc<Cell<Option<(f64, f64)>>> = Rc::default();
     let (u, pend) = (ui.clone(), pending.clone());
@@ -192,14 +192,14 @@ pub fn panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
         ("Attack", Ctl::CompAttack(a), 3.4, 1000.0, 10.0, true, 0.5, (|v| format!("{v:.1} ms")) as fn(f64) -> String),
         ("Release", Ctl::CompRelease(a), 3.4, 10000.0, 100.0, true, 1.0, (|v| format!("{v:.0} ms")) as fn(f64) -> String),
     ] {
-        let knob = Knob::new(caption, min, max, default, log, fmt);
+        let knob = Knob::new(caption, min, max, default, log, fmt).small();
         knob.set_value(ui.values.borrow().get(&ctl).map_or(default, |v| v.as_f64()));
         let u = ui.clone();
         knob.connect_changed(move |v| u.send(ctl, Value::Real((v / step).round() * step)));
         knobs.append(&knob.root);
         ui.bind(ctl, Binding::Knob(knob));
     }
-    let mix = Knob::new("Mix", 0.0, 1.0, 1.0, false, |v| format!("{:.0} %", v * 100.0));
+    let mix = Knob::new("Mix", 0.0, 1.0, 1.0, false, |v| format!("{:.0} %", v * 100.0)).small();
     let u = ui.clone();
     mix.connect_changed(move |v| u.send(Ctl::CompMix(a), Value::Real((v * 100.0).round() / 100.0)));
     knobs.append(&mix.root);

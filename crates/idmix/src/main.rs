@@ -11,6 +11,7 @@ mod signalmap;
 mod smartgain;
 mod strip_controls;
 mod taper;
+mod wheel;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -24,12 +25,31 @@ use idmix_core::session::{self, Cmd, Event, SyncChoice};
 
 const APP_ID: &str = "io.github.idmix";
 
-/// Shows the optical strips carried by the current mode and rate.
-type OpticalUpdate = Box<dyn Fn(u8)>;
+fn processing_controls(a: u8) -> [Ctl; 9] {
+    [Ctl::CompAttack(a), Ctl::CompRelease(a), Ctl::CompThreshold(a), Ctl::CompRatio(a),
+     Ctl::CompMix(a), Ctl::CompMakeup(a), Ctl::DspOrder(a), Ctl::RecordFx(a), Ctl::InMute(a)]
+}
+
+fn processing_peer(ctl: Ctl) -> Option<(usize, Ctl)> {
+    let (a, peer) = match ctl {
+        Ctl::CompAttack(a) => (a, Ctl::CompAttack(a ^ 1)),
+        Ctl::CompRelease(a) => (a, Ctl::CompRelease(a ^ 1)),
+        Ctl::CompThreshold(a) => (a, Ctl::CompThreshold(a ^ 1)),
+        Ctl::CompRatio(a) => (a, Ctl::CompRatio(a ^ 1)),
+        Ctl::CompMix(a) => (a, Ctl::CompMix(a ^ 1)),
+        Ctl::CompMakeup(a) => (a, Ctl::CompMakeup(a ^ 1)),
+        Ctl::DspOrder(a) => (a, Ctl::DspOrder(a ^ 1)),
+        Ctl::RecordFx(a) => (a, Ctl::RecordFx(a ^ 1)),
+        Ctl::InMute(a) => (a, Ctl::InMute(a ^ 1)),
+        _ => return None,
+    };
+    (controls::MIC_INPUTS..controls::INPUTS).contains(&a).then_some((usize::from(a / 2), peer))
+}
 
 enum Binding {
     Switch(adw::SwitchRow),
     Combo(adw::ComboRow, &'static [Choice]),
+    DropDown(gtk::DropDown, &'static [Choice]),
     Scale(gtk::Scale),
     HpfFreq(gtk::Scale, gtk::MenuButton, gtk::Label),
     Knob(knob::Knob),
@@ -69,8 +89,8 @@ struct Ui {
     lit_timer: Rc<RefCell<Option<glib::SourceId>>>,
     /// When the controls appeared; changes in the first moments are the initial read.
     shown_at: Cell<Option<std::time::Instant>>,
-    /// Updates the Console's optical strips for this many active optical channels.
-    optical_update: RefCell<Option<OpticalUpdate>>,
+    /// FX toggles, including the stereo and mono representations in each mix.
+    fx_buttons: RefCell<Vec<(usize, bool, gtk::ToggleButton)>>,
     /// GLOW chips per mic input: lit while both HMX and LIFT are on.
     glow: RefCell<Vec<(u8, gtk::ToggleButton)>>,
     /// Compressor curves per input, and the latest input levels for their live dot.
@@ -108,7 +128,46 @@ impl Ui {
                 self.monitor_sent.set(Some(std::time::Instant::now()));
             }
             let _ = self.tx.send(Cmd::Set(ctl, v));
+            if let Some((pair, peer)) = processing_peer(ctl) {
+                // A link click must copy the latest edit, even before its device echo arrives.
+                self.values.borrow_mut().insert(ctl, v);
+                if self.mixer.linked(pair) {
+                    self.values.borrow_mut().insert(peer, v);
+                    let _ = self.tx.send(Cmd::Set(peer, v));
+                }
+            }
         }
+    }
+
+    fn link_processing(&self, pair: usize, on: bool) {
+        if pair == 0 {
+            let buttons = self.fx_buttons.borrow();
+            let open: [bool; 2] = std::array::from_fn(|input| buttons.iter().any(|(i, _, b)| *i == input && b.is_active()));
+            let changes: Vec<_> = buttons.iter().filter(|(i, _, _)| *i < 2)
+                .map(|(i, stereo, b)| (b.clone(), *stereo == on && open[*i])).collect();
+            drop(buttons);
+            for (button, active) in changes { button.set_active(active); }
+            return;
+        }
+        if !(1..=4).contains(&pair) { return; }
+        self.eq.set_link(pair, on);
+        if on {
+            for ctl in processing_controls((2 * pair) as u8) {
+                if let Some(value) = self.values.borrow().get(&ctl).copied()
+                    && let Some((_, peer)) = processing_peer(ctl)
+                {
+                    let _ = self.tx.send(Cmd::Set(peer, value));
+                }
+            }
+        }
+        let buttons = self.fx_buttons.borrow();
+        let was_stereo = buttons.iter().any(|(i, stereo, b)| *i / 2 == pair && *stereo && b.is_active());
+        let was_mono = buttons.iter().any(|(i, stereo, b)| *i / 2 == pair && !*stereo && b.is_active());
+        let changes: Vec<_> = buttons.iter().filter(|(i, _, _)| *i / 2 == pair)
+            .map(|(i, stereo, b)| (b.clone(), if *stereo { on && (was_stereo || was_mono) }
+                else { !on && (b.is_active() || (i.is_multiple_of(2) && was_stereo)) })).collect();
+        drop(buttons);
+        for (button, active) in changes { button.set_active(active); }
     }
 
     fn bind(&self, ctl: Ctl, b: Binding) {
@@ -118,6 +177,7 @@ impl Ui {
     fn apply(&self, e: Event) {
         match e {
             Event::Connected { serial, firmware, demo } => {
+                self.shown_at.set(None);
                 self.demo.set(demo);
                 if let Some(c) = self.status.child() {
                     c.set_visible(false);
@@ -185,6 +245,9 @@ impl Ui {
                 match b {
                     Binding::Switch(r) => r.set_active(v.as_bool()),
                     Binding::Combo(r, choices) => r.set_selected(
+                        choices.iter().position(|c| c.1 == v.as_int()).map_or(gtk::INVALID_LIST_POSITION, |i| i as u32),
+                    ),
+                    Binding::DropDown(r, choices) => r.set_selected(
                         choices.iter().position(|c| c.1 == v.as_int()).map_or(gtk::INVALID_LIST_POSITION, |i| i as u32),
                     ),
                     Binding::Scale(s) => {
@@ -344,6 +407,9 @@ impl Ui {
             self.mixer.attach(&self.serial_no.borrow());
             self.eq.attach(&self.serial_no.borrow());
         }
+        for pair in 1..=4 {
+            self.link_processing(pair, self.mixer.linked(pair));
+        }
     }
 
     fn show_controls(&self) {
@@ -359,9 +425,6 @@ impl Ui {
         let n = controls::optical_channels(mode.as_int(), rate.as_int());
         drop(v);
         self.mixer.set_optical(n);
-        if let Some(f) = self.optical_update.borrow().as_ref() {
-            f(n);
-        }
     }
 
     /// "iD2 MK3 · 48 kHz · Internal clock" in the band.
@@ -765,12 +828,6 @@ pub(crate) fn slider(min: f64, max: f64, step: f64) -> gtk::Scale {
     let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
     wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
     wheel.connect_scroll(|c, _, dy| {
-        if let Some(s) = c.widget().and_downcast::<gtk::Scale>()
-            && s.has_css_class("fader")
-        {
-            s.set_value(s.value() - dy * s.adjustment().step_increment());
-            return glib::Propagation::Stop;
-        }
         if let Some(sw) = c.widget().and_then(|w| w.ancestor(gtk::ScrolledWindow::static_type())).and_downcast::<gtk::ScrolledWindow>() {
             let adj = sw.vadjustment();
             adj.set_value(adj.value() + dy * adj.step_increment().max(50.0));
@@ -796,11 +853,6 @@ fn fader_db(pos: f64) -> f64 {
     taper::db(pos, 0.0)
 }
 
-/// dB with a real minus sign, as signage sets it.
-fn db_text(v: f64) -> String {
-    format!("{v:.0}").replace('-', "\u{2212}")
-}
-
 fn key(ui: &Rc<Ui>, label: &str, ctl: Ctl) -> gtk::ToggleButton {
     let b = gtk::ToggleButton::with_label(label);
     b.add_css_class("key");
@@ -823,6 +875,7 @@ fn output_fader(ui: &Rc<Ui>, title: &str, outputs: &'static [u8], meters: &[usiz
     let row = gtk::Box::builder().spacing(4).vexpand(true).build();
     let f = slider(0.0, 100.0, 0.5);
     taper::marks(&f, 0.0);
+    wheel::attach(&f, wheel::Kind::Volume, controls::FLOOR_DB, 0.0, fader_db, fader_pos);
     f.set_orientation(gtk::Orientation::Vertical);
     f.set_inverted(true);
     f.add_css_class("fader");
@@ -872,11 +925,12 @@ fn monitor_row(ui: &Rc<Ui>) -> gtk::Box {
     fader.set_size_request(-1, 128);
     fader.set_vexpand(true);
     taper::marks(&fader, 0.0);
+    wheel::attach(&fader, wheel::Kind::Volume, controls::FLOOR_DB, 0.0, fader_db, fader_pos);
     let info = gtk::Box::new(gtk::Orientation::Vertical, 6);
     info.set_hexpand(true);
     let title = gtk::Label::builder().label("Monitor level").xalign(0.0).css_classes(["heading-l"]).build();
     let number = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let hero = gtk::Label::builder().label("\u{2212}128").css_classes(["hero"]).build();
+    let hero = gtk::Label::builder().label("\u{2212}\u{221e}").css_classes(["hero"]).build();
     let unit = gtk::Label::builder().label("dB").valign(gtk::Align::Start).css_classes(["hero-unit"]).build();
     number.append(&hero);
     number.append(&unit);
@@ -885,7 +939,7 @@ fn monitor_row(ui: &Rc<Ui>) -> gtk::Box {
     let (u, h) = (ui.clone(), hero.clone());
     fader.connect_value_changed(move |s| {
         let db = fader_db(s.value()).round();
-        h.set_label(&db_text(db));
+        h.set_label(&taper::text(db, 0));
         u.send(Ctl::MonitorVolume, Value::Real(db));
     });
     ui.bind(Ctl::MonitorVolume, Binding::Fader(fader.clone()));
@@ -1007,13 +1061,14 @@ fn smartgain_settings(ui: &Rc<Ui>) -> adw::PreferencesPage {
 /// A mic input as a channel panel: gain fader with the input meter, the gain in big figures,
 /// 48V, mute, and the preamp's character switches as chips.
 fn channel_panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
-    let panel = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).width_request(224).hexpand(false).css_classes(["channel", "strip"]).build();
+    let panel = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).width_request(268).hexpand(false).valign(gtk::Align::Start).css_classes(["channel", "strip"]).build();
     let heading = gtk::Box::builder().spacing(8).build();
     heading.append(&gtk::Label::builder().label(format!("Input {}", a + 1)).xalign(0.0).hexpand(true).css_classes(["heading-l"]).build());
     panel.append(&heading);
     let row = gtk::Box::builder().spacing(8).vexpand(true).build();
     let fader_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     let gain = slider(0.0, 75.0, 1.0);
+    wheel::attach(&gain, wheel::Kind::Gain, 0.0, 75.0, |v| v, |v| v);
     gain.set_orientation(gtk::Orientation::Vertical);
     gain.set_inverted(true);
     gain.add_css_class("fader");
@@ -1094,14 +1149,17 @@ fn channel_panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
         items.push((b, value));
     }
     ui.bind(Ctl::Impedance(a), Binding::Segment(items));
+    side.append(&chips);
+    side.append(&gtk::Label::builder().label("ORBIT").xalign(0.0).css_classes(["small-label"]).build());
+    side.append(&seg);
+    let trim = knob::Knob::new("Trim", 0.0, 15.0, 0.0, false, |v| format!("{v:.0} dB"));
+    trim.root.set_tooltip_text(Some("Digital preamp trim"));
+    let u = ui.clone();
+    trim.connect_changed(move |v| u.send(Ctl::Trim(a), Value::Real(v.round())));
+    side.append(&trim.root);
+    ui.bind(Ctl::Trim(a), Binding::Knob(trim));
     row.append(&side);
     panel.append(&row);
-    panel.append(&chips);
-    panel.append(&seg);
-    let trim = adw::PreferencesGroup::new();
-    trim.set_tooltip_text(Some("Digital preamp trim"));
-    scale(ui, &trim, "Trim", Ctl::Trim(a), 0.0, 15.0);
-    panel.append(&trim);
     panel
 }
 
@@ -1124,30 +1182,52 @@ fn detail_page(detail: &gtk::Stack, title: &str, child: &impl IsA<gtk::Widget>) 
     page
 }
 
-/// Every processing control stays bound once, even while its detail is closed.
 fn processing(ui: &Rc<Ui>, a: u8) -> gtk::Box {
-    let body = gtk::Box::builder().spacing(20).hexpand(true).vexpand(true).build();
-    let compressor = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).width_request(330).hexpand(false).build();
-    let g = group_in(&compressor, "");
+    let panel = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6)
+        .width_request(1000).hexpand(false).vexpand(true).css_classes(["fx-panel", "strip"]).build();
+    let header = gtk::Box::builder().spacing(10).build();
+    let name = if a >= controls::MIC_INPUTS && ui.mixer.linked(usize::from(a / 2)) {
+        format!("Dig {} & {} · Processing", a - controls::MIC_INPUTS + 1, a - controls::MIC_INPUTS + 2)
+    } else { format!("{} · Processing", controls::input_name(a)) };
+    header.append(&gtk::Label::builder().label(name).xalign(0.0).hexpand(true).css_classes(["heading-l"]).build());
+    header.append(&gtk::Label::new(Some("Order")));
+    let order = gtk::DropDown::from_strings(&controls::DSP_ORDERS.iter().map(|c| c.0).collect::<Vec<_>>());
+    let u = ui.clone();
+    order.connect_selected_notify(move |d| {
+        if let Some(choice) = controls::DSP_ORDERS.get(d.selected() as usize) {
+            u.send(Ctl::DspOrder(a), Value::Int(choice.1));
+        }
+    });
+    ui.bind(Ctl::DspOrder(a), Binding::DropDown(order.clone(), controls::DSP_ORDERS));
+    header.append(&order);
+    let record = key(ui, "Record FX", Ctl::RecordFx(a));
+    record.set_tooltip_text(Some("Include input processing in the signal recorded by the computer"));
+    header.append(&record);
     let mute = key(ui, "Input mute", Ctl::InMute(a));
     mute.set_tooltip_text(Some("Mute this hardware input before all mixes"));
-    compressor.prepend(&mute);
-    g.add(&dynamics::panel(ui, a));
-    combo(ui, &g, "Processing order", Ctl::DspOrder(a), controls::DSP_ORDERS);
-    switch(ui, &g, "Record FX", Ctl::RecordFx(a));
+    header.append(&mute);
+    panel.append(&header);
+    let body = gtk::Box::builder().spacing(12).vexpand(true).build();
+    let compressor = gtk::Box::builder().orientation(gtk::Orientation::Vertical).width_request(312).build();
+    compressor.append(&dynamics::panel(ui, a));
     body.append(&compressor);
     body.append(&ui.eq.panel(a as usize));
-    body
+    panel.append(&body);
+    // Panels are built on first use, after the initial device read.
+    let values: Vec<_> = processing_controls(a).into_iter()
+        .filter_map(|ctl| ui.values.borrow().get(&ctl).copied().map(|v| (ctl, v))).collect();
+    for (ctl, value) in values { ui.apply(Event::Value(ctl, value)); }
+    panel
 }
 
-fn inputs_row(ui: &Rc<Ui>, detail: &gtk::Stack) -> gtk::Box {
+fn inputs_row(ui: &Rc<Ui>) -> gtk::Box {
     let (row, reverb) = ui.mixer.page(
         &|a, b| meter_widget(ui, MeterGroup::Inputs, a, b, gtk::Orientation::Vertical),
         &|a, b| meter_widget(ui, MeterGroup::Mixes, a, b, gtk::Orientation::Vertical),
         &|inputs, container| {
             let mic = inputs[0] < controls::MIC_INPUTS as usize;
             let controls = gtk::Box::builder().orientation(if mic { gtk::Orientation::Vertical } else { gtk::Orientation::Horizontal }).spacing(2).height_request(24).halign(gtk::Align::Center).build();
-            for &i in inputs.iter().filter(|&&i| i < controls::INPUTS as usize) {
+            for &i in inputs.iter().filter(|&&i| i < controls::INPUTS as usize && (mic || inputs.len() == 1 || i.is_multiple_of(2))) {
                 let buttons = gtk::Box::builder().spacing(2).halign(gtk::Align::Center).build();
                 if i < controls::MIC_INPUTS as usize {
                     let b = gtk::ToggleButton::builder().label(format!("Pre {}", i + 1)).css_classes(["strip-tool"]).build();
@@ -1160,8 +1240,21 @@ fn inputs_row(ui: &Rc<Ui>, detail: &gtk::Stack) -> gtk::Box {
                     });
                     buttons.append(&b);
                 }
-                let b = detail_button(detail, &format!("input-{i}"), if inputs.len() == 1 { "FX" } else if i.is_multiple_of(2) { "FX L" } else { "FX R" });
-                b.add_css_class("strip-tool");
+                let stereo = !mic && inputs.len() == 2;
+                let label = if mic || stereo { "FX" } else if i.is_multiple_of(2) { "FX L" } else { "FX R" };
+                let b = gtk::ToggleButton::builder().label(label).css_classes(["strip-tool"]).build();
+                let slot = gtk::Box::builder().hexpand(false).build();
+                slot.set_visible(false);
+                container.append(&slot);
+                let (u, slot) = (ui.clone(), slot.downgrade());
+                b.connect_toggled(move |b| {
+                    let Some(slot) = slot.upgrade() else { return };
+                    if b.is_active() && slot.first_child().is_none() {
+                        slot.append(&processing(&u, i as u8));
+                    }
+                    slot.set_visible(b.is_active());
+                });
+                ui.fx_buttons.borrow_mut().push((i, inputs.len() == 2, b.clone()));
                 buttons.append(&b);
                 controls.append(&buttons);
             }
@@ -1169,15 +1262,6 @@ fn inputs_row(ui: &Rc<Ui>, detail: &gtk::Stack) -> gtk::Box {
         },
     );
     reverb_group(ui, &reverb);
-    let stack = detail.clone();
-    *ui.optical_update.borrow_mut() = Some(Box::new(move |n| {
-        if let Some(name) = stack.visible_child_name()
-            && let Some(a) = name.strip_prefix("input-").and_then(|s| s.parse::<u8>().ok())
-            && a >= controls::MIC_INPUTS + n
-        {
-            stack.set_visible_child_name("board");
-        }
-    }));
     row
 }
 
@@ -1186,7 +1270,7 @@ fn console_page(ui: &Rc<Ui>) -> gtk::Stack {
     let board = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(0).vexpand(true)
         .margin_start(12).margin_end(12).build();
     for (label, content) in [
-        ("INPUTS", inputs_row(ui, &detail)),
+        ("INPUTS", inputs_row(ui)),
         ("OUTPUTS", outputs_row(ui)),
         ("MONITOR", monitor_row(ui)),
     ] {
@@ -1211,11 +1295,6 @@ fn console_page(ui: &Rc<Ui>) -> gtk::Stack {
     let smartgain = smartgain_settings(ui);
     let page = detail_page(&detail, "SmartGain", &smartgain);
     detail.add_named(&page, Some("smartgain"));
-    for a in 0..controls::INPUTS {
-        let scroll = gtk::ScrolledWindow::builder().child(&processing(ui, a)).build();
-        let page = detail_page(&detail, &format!("{} · Processing", controls::input_name(a)), &scroll);
-        detail.add_named(&page, Some(&format!("input-{a}")));
-    }
     detail.set_visible_child_name("board");
     detail
 }
@@ -1236,7 +1315,7 @@ fn device_page(ui: &Rc<Ui>) -> adw::PreferencesPage {
     combo(ui, &g, "FN button", Ctl::FnAssign, controls::FN_ASSIGNMENTS);
     switch(ui, &g, "Volume knob press mutes", Ctl::GlobalMute);
     meter_settings(ui, &p);
-    let g = group(&p, "idmix");
+    let g = group(&p, "Faders");
     let jump = adw::SwitchRow::builder()
         .title("Click on a fader jumps to that level")
         .subtitle("Off: drag the cap to adjust. On: clicking the track jumps immediately.")
@@ -1244,6 +1323,45 @@ fn device_page(ui: &Rc<Ui>) -> adw::PreferencesPage {
         .build();
     jump.connect_active_notify(|r| prefs::set_fader_jump(r.is_active()));
     g.add(&jump);
+    let wheel_prefs = prefs::fader_wheel();
+    let when = adw::ComboRow::builder()
+        .title("Mouse wheel changes a fader")
+        .model(&gtk::StringList::new(&["Always", "Only while a key is held"]))
+        .selected(u32::from(wheel_prefs.require_key))
+        .build();
+    let modifier = adw::ComboRow::builder()
+        .title("Hold key")
+        .model(&gtk::StringList::new(&["Ctrl", "Shift", "Alt", "Super"]))
+        .selected(wheel_prefs.key)
+        .sensitive(wheel_prefs.require_key)
+        .build();
+    let key_row = modifier.clone();
+    when.connect_selected_notify(move |r| {
+        let mut prefs = prefs::fader_wheel();
+        prefs.require_key = r.selected() == 1;
+        key_row.set_sensitive(prefs.require_key);
+        prefs::set_fader_wheel(prefs);
+    });
+    modifier.connect_selected_notify(|r| {
+        let mut prefs = prefs::fader_wheel();
+        prefs.key = r.selected();
+        prefs::set_fader_wheel(prefs);
+    });
+    let step = adw::ComboRow::builder()
+        .title("Wheel step size")
+        .subtitle("Steps in dB; Fine uses 0.1 dB for mixes and 1 dB for volume and gain")
+        .model(&gtk::StringList::new(&["Large", "Medium", "Fine"]))
+        .selected(wheel_prefs.step)
+        .build();
+    step.connect_selected_notify(|r| {
+        let mut prefs = prefs::fader_wheel();
+        prefs.step = r.selected();
+        prefs::set_fader_wheel(prefs);
+    });
+    g.add(&when);
+    g.add(&modifier);
+    g.add(&step);
+    let g = group(&p, "idmix");
     let hold = adw::SpinRow::builder()
         .use_markup(false)
         .title("48V safety: hold time (s)")
@@ -1337,7 +1455,7 @@ fn build(app: &adw::Application) {
         monitor_sent: Cell::new(None),
         lit_timer: Rc::default(),
         shown_at: Cell::new(None),
-        optical_update: RefCell::default(),
+        fx_buttons: RefCell::default(),
         glow: RefCell::default(),
         comp_graphs: RefCell::default(),
         input_levels: RefCell::default(),
@@ -1345,6 +1463,14 @@ fn build(app: &adw::Application) {
         banner: adw::Banner::new("Read-only: changes are not sent to the device (set IDMIX_ENABLE_WRITES=1 to allow)"),
         serial: adw::ActionRow::builder().use_markup(false).title("Serial number").subtitle_selectable(true).build(),
         firmware: adw::ActionRow::builder().use_markup(false).title("Firmware").build(),
+    });
+    let weak = Rc::downgrade(&ui);
+    mixer.on_link_changed(move |pair, on| {
+        if let Some(ui) = weak.upgrade()
+            && ui.shown_at.get().is_some()
+        {
+            ui.link_processing(pair, on);
+        }
     });
     sync_page(&ui);
     stack.add_titled_with_icon(&console_page(&ui), Some("console"), "Console", "audio-speakers-symbolic");
@@ -1495,5 +1621,26 @@ fn main() -> glib::ExitCode {
     // `--demo` is ours (read in `build`); GApplication would reject it as unknown.
     let args: Vec<String> = std::env::args().filter(|a| a != "--demo").collect();
     app.run_with_args(&args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{processing_controls, processing_peer};
+    use idmix_core::controls::Ctl;
+
+    #[test]
+    fn processing_mirroring_covers_only_digital_processing_and_is_symmetric() {
+        for left in (2..10).step_by(2) {
+            for (l, r) in processing_controls(left).into_iter().zip(processing_controls(left + 1)) {
+                assert_eq!(processing_peer(l), Some((usize::from(left / 2), r)));
+                assert_eq!(processing_peer(r), Some((usize::from(left / 2), l)));
+            }
+        }
+        for mic in 0..2 {
+            for ctl in processing_controls(mic) { assert_eq!(processing_peer(ctl), None); }
+        }
+        assert_eq!(processing_peer(Ctl::InMute(2)), Some((1, Ctl::InMute(3))));
+        assert_eq!(processing_peer(Ctl::Gain(0)), None);
+    }
 }
 

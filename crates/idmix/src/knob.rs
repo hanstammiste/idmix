@@ -63,7 +63,7 @@ impl Knob {
         dial.set_tooltip_text(Some("Drag left/right · Shift: fine · Wheel or arrow keys · Double-click: reset"));
         let label = gtk::Label::new(None);
         label.add_css_class("knob-value");
-        let stack = gtk::Stack::new();
+        let stack = gtk::Stack::builder().hhomogeneous(false).vhomogeneous(false).build();
         stack.add_named(&label, Some("value"));
         root.append(&caption);
         root.append(&dial);
@@ -153,6 +153,11 @@ impl Knob {
     }
     pub fn value(&self) -> f64 { self.inner.value.get() }
     pub fn connect_changed(&self, f: impl Fn(f64) + 'static) { self.inner.changed.borrow_mut().push(Box::new(f)); }
+    pub fn small(self) -> Self {
+        self.inner.dial.set_content_width(48);
+        self.inner.dial.set_content_height(44);
+        self
+    }
     pub fn compact(self) -> Self {
         self.root.add_css_class("knob-compact");
         self.inner.caption.set_visible(false);

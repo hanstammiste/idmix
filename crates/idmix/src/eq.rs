@@ -64,13 +64,14 @@ pub struct Eq {
     phase_on: [Cell<bool>; INPUTS],
     polarity: [Cell<bool>; INPUTS],
     loading: Cell<bool>,
+    linked: [Cell<bool>; INPUTS / 2],
 }
 
 #[derive(Clone, Copy)]
 struct Plot { x: f64, y: f64, w: f64, h: f64, range: f64 }
 impl Plot {
     fn new(w: f64, h: f64, range: f64) -> Self {
-        Self { x: 25.0, y: 42.0, w: (w - 76.0).max(1.0), h: (h - 77.0).max(1.0), range }
+        Self { x: 25.0, y: 30.0, w: (w - 76.0).max(1.0), h: (h - 54.0).max(1.0), range }
     }
     fn x(self, freq: f64) -> f64 { self.x + x_of(freq, self.w) }
     fn freq(self, x: f64) -> f64 { freq_of((x - self.x).clamp(0.0, self.w), self.w) }
@@ -150,6 +151,7 @@ impl Eq {
             file: RefCell::default(), editors: RefCell::default(),
             phase: std::array::from_fn(|_| Cell::new((90.0, true))),
             phase_on: Default::default(), polarity: Default::default(), loading: Cell::new(false),
+            linked: Default::default(),
         })
     }
     fn upload(&self, input: usize, band: usize) {
@@ -172,9 +174,37 @@ impl Eq {
             polarity: self.polarity[input].get(),
         });
     }
+    pub fn set_link(&self, pair: usize, on: bool) {
+        if pair == 0 { return; }
+        self.linked[pair].set(on);
+        if on {
+            self.copy_processing(2 * pair, 2 * pair + 1);
+            for band in 0..4 { self.upload(2 * pair + 1, band); }
+            self.refresh();
+            self.save();
+        }
+    }
+
+    fn copy_processing(&self, from: usize, to: usize) {
+        let bands = self.bands.borrow()[from];
+        self.bands.borrow_mut()[to] = bands;
+        for band in 0..4 {
+            self.enabled[to][band].set(self.enabled[from][band].get());
+        }
+        self.on[to].set(self.on[from].get());
+    }
+
+    fn mirror(&self, input: usize) -> Option<usize> {
+        (input >= MIC && self.linked[input / 2].get()).then_some(input ^ 1)
+    }
+
     fn changed(&self, input: usize, band: usize) {
-        self.refresh();
         if self.loading.get() { return; }
+        if let Some(other) = self.mirror(input) {
+            self.copy_processing(input, other);
+            if self.on[other].get() { self.upload(other, band); }
+        }
+        self.refresh();
         if self.on[input].get() { self.upload(input, band); }
         self.save();
     }
@@ -304,7 +334,7 @@ impl Eq {
         panel.add_css_class("eq-panel");
         panel.set_hexpand(true);
         panel.set_vexpand(true);
-        panel.set_size_request(640, 360);
+        panel.set_size_request(640, 320);
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         header.add_css_class("eq-header");
         let title = gtk::Label::new(Some("Equalizer"));
@@ -312,42 +342,44 @@ impl Eq {
         title.set_hexpand(true);
         title.set_xalign(0.0);
         header.append(&title);
-        let hint = gtk::Label::new(Some("4 BANDS  /  20 Hz – 20 kHz"));
-        hint.add_css_class("eq-muted");
-        header.append(&hint);
         let on = gtk::Switch::builder().valign(gtk::Align::Center).tooltip_text("Enable equalizer").build();
         let me = self.clone();
         on.connect_active_notify(move |s| {
             if me.loading.get() { return; }
             me.on[input].set(s.is_active());
+            if let Some(other) = me.mirror(input) {
+                me.copy_processing(input, other);
+                for n in 0..4 { me.upload(other, n); }
+            }
             for n in 0..4 { me.upload(input, n); }
             me.refresh();
             me.save();
         });
         header.append(&on);
+        let phase = (input < MIC).then(|| {
+            let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            let phase = self.phase_editor(input, &body);
+            let popover = gtk::Popover::builder().child(&body).build();
+            header.append(&gtk::MenuButton::builder().label("Phase / polarity").popover(&popover).build());
+            phase
+        });
         panel.append(&header);
 
         let graph = self.graph(input);
-        let overlay = gtk::Overlay::new();
-        overlay.set_child(Some(&graph));
-        overlay.set_vexpand(true);
         let range = gtk::DropDown::from_strings(&["±3 dB", "±6 dB", "±12 dB"]);
         range.set_selected(2);
         range.add_css_class("eq-range");
-        range.set_halign(gtk::Align::End);
-        range.set_valign(gtk::Align::Start);
-        range.set_margin_top(7);
-        range.set_margin_end(8);
+        range.set_valign(gtk::Align::Center);
         range.set_tooltip_text(Some("Graph display range · gain always reaches ±12 dB"));
         let (me, g) = (self.clone(), graph.clone());
         range.connect_selected_notify(move |r| {
             me.ranges[input].set([3.0, 6.0, 12.0][r.selected().min(2) as usize]);
             g.queue_draw();
         });
-        overlay.add_overlay(&range);
-        panel.append(&overlay);
+        header.append(&range);
+        panel.append(&graph);
 
-        let editor = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        let editor = gtk::Box::new(gtk::Orientation::Vertical, 4);
         editor.add_css_class("eq-editor");
         let shape_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let title = gtk::Label::new(Some("Band 1"));
@@ -390,7 +422,7 @@ impl Eq {
             crate::knob::Knob::new("Frequency", 20.0, 20000.0, 1000.0, true, |v| if v >= 1000.0 { format!("{:.2} kHz", v / 1000.0) } else { format!("{v:.0} Hz") }),
             crate::knob::Knob::new("Gain", -12.0, 12.0, 0.0, false, |v| format!("{v:+.1} dB")),
             crate::knob::Knob::new("Q", 0.5, 12.0, 2.0, true, |v| format!("{v:.2}")),
-        ].map(|knob| knob.editable(parse_value));
+        ].map(|knob| knob.small().editable(parse_value));
         for (field, knob) in fields.iter().enumerate() {
             let me = self.clone();
             knob.connect_changed(move |v| me.set_value(input, field, v));
@@ -403,7 +435,6 @@ impl Eq {
         numbers.append(&reset);
         editor.append(&numbers);
         panel.append(&editor);
-        let phase = (input < MIC).then(|| self.phase_editor(input, &panel));
         let band_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         band_bar.add_css_class("eq-band-bar");
         band_bar.set_halign(gtk::Align::Center);
@@ -451,7 +482,7 @@ impl Eq {
     }
 
     fn graph(self: &Rc<Self>, input: usize) -> gtk::DrawingArea {
-        let area = gtk::DrawingArea::builder().content_height(240).hexpand(true).vexpand(true).focusable(true).build();
+        let area = gtk::DrawingArea::builder().content_height(140).hexpand(true).vexpand(true).focusable(true).build();
         area.set_tooltip_text(Some("Drag a node: frequency + gain · Shift: fine drag · Ctrl/Alt + vertical drag or wheel over node: Q\nDouble-click node: reset · Double-click empty graph: enable a disabled bell\nRight-click node: band menu · Arrow keys: nudge selected band · Tab/Shift+Tab: cycle bands · Escape: leave graph"));
         let pointer = Rc::new(Cell::new(None::<(f64, f64)>));
         let (me, p) = (self.clone(), pointer.clone());
@@ -805,6 +836,29 @@ impl Eq {
 mod tests {
     use super::*;
     fn eq() -> Rc<Eq> { Eq::new(std::sync::mpsc::channel().0) }
+
+    #[test]
+    fn digital_link_copies_left_and_mirrors_edits_without_touching_mics() {
+        let eq = eq();
+        eq.bands.borrow_mut()[2][0].gain_db = 7.5;
+        eq.enabled[2][1].set(false);
+        eq.on[2].set(true);
+        eq.set_link(1, true);
+        assert_eq!(eq.bands.borrow()[3][0].gain_db, 7.5);
+        assert!(!eq.enabled[3][1].get());
+        assert!(eq.on[3].get());
+        eq.bands.borrow_mut()[2][0].freq = 1234.0;
+        eq.changed(2, 0);
+        assert_eq!(eq.bands.borrow()[3][0].freq, 1234.0);
+        eq.set_link(1, false);
+        eq.bands.borrow_mut()[2][0].gain_db = -4.0;
+        eq.changed(2, 0);
+        assert_eq!(eq.bands.borrow()[3][0].gain_db, 7.5);
+        eq.bands.borrow_mut()[0][0].gain_db = 9.0;
+        eq.set_link(0, true);
+        eq.changed(0, 0);
+        assert_eq!(eq.bands.borrow()[1][0].gain_db, USER_BAND_DEFAULTS[0].gain_db);
+    }
     #[test]
     fn parses_numeric_fields_without_nonfinite_values() {
         assert_eq!(parse_value("1.2k"), Some(1200.0));

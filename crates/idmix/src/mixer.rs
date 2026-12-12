@@ -76,6 +76,8 @@ struct State {
     names: [String; PAIRS],
 }
 
+type LinkChanged = Box<dyn Fn(usize, bool)>;
+
 pub struct Mixer {
     tx: Sender<Cmd>,
     state: RefCell<State>,
@@ -94,6 +96,7 @@ pub struct Mixer {
     /// Where the state is saved; None until a device is connected and its state adopted.
     file: RefCell<Option<PathBuf>>,
     dirty: Cell<bool>,
+    link_changed: RefCell<Option<LinkChanged>>,
 }
 
 /// A vertical console fader over `taper` positions.
@@ -106,6 +109,8 @@ fn fader(max: f64) -> gtk::Scale {
     s.set_size_request(-1, 128);
     s.set_vexpand(true);
     crate::taper::marks(&s, max);
+    crate::wheel::attach(&s, crate::wheel::Kind::Mix, FLOOR_DB, max,
+        move |p| crate::taper::db(p, max), move |db| crate::taper::pos(db, max));
     s
 }
 
@@ -247,6 +252,7 @@ impl Mixer {
             optical: Cell::new(8),
             file: RefCell::default(),
             dirty: Cell::new(false),
+            link_changed: RefCell::default(),
         });
         // Save at most once a second; fader drags change the state many times per second.
         let weak = Rc::downgrade(&me);
@@ -342,6 +348,7 @@ impl Mixer {
         }
         let q = i / 2;
         let linked = Self::looks_linked(&st, q);
+        let changed = st.linked[q] != linked;
         st.linked[q] = linked;
         if linked {
             // Off channels decode as centre: give linked pairs their stereo pans.
@@ -349,6 +356,10 @@ impl Mixer {
                 mix[2 * q].pan = -64.0;
                 mix[2 * q + 1].pan = 64.0;
             }
+        }
+        drop(st);
+        if changed && let Some(changed) = self.link_changed.borrow().as_ref() {
+            changed(q, linked);
         }
     }
 
@@ -502,6 +513,14 @@ impl Mixer {
         self.updating.set(false);
     }
 
+    pub fn linked(&self, q: usize) -> bool {
+        self.state.borrow().linked[q]
+    }
+
+    pub fn on_link_changed(&self, changed: impl Fn(usize, bool) + 'static) {
+        *self.link_changed.borrow_mut() = Some(Box::new(changed));
+    }
+
     fn set_link(&self, q: usize, on: bool) {
         self.state.borrow_mut().linked[q] = on;
         if on {
@@ -531,6 +550,9 @@ impl Mixer {
         }
         self.dirty.set(true);
         self.refresh_pair(q);
+        if let Some(changed) = self.link_changed.borrow().as_ref() {
+            changed(q, on);
+        }
     }
 
     fn edit(&self, mix: usize, input: usize, f: impl Fn(&mut Strip)) {
@@ -603,8 +625,8 @@ impl Mixer {
         with_pan: bool,
         with_link: bool,
     ) -> StripW {
-        let container = gtk::Box::builder().hexpand(true).build();
-        let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).width_request(84).hexpand(true).css_classes(["strip"]).build();
+        let container = gtk::Box::builder().hexpand(false).build();
+        let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).width_request(92).hexpand(false).css_classes(["strip"]).build();
         container.append(&root);
         let name = gtk::Label::builder().css_classes(["name"]).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(12).build();
         let sub = gtk::Label::builder().css_classes(["sub"]).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(13).build();

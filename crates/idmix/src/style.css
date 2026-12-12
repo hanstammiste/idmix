@@ -158,7 +158,14 @@ button.key.key-s { min-height: 36px; font-size: 13px; padding: 0 8px; }
 /* Mic input channel panels. */
 .console-row { padding: 4px 0; }
 .console-row .strip { padding: 3px 4px; }
-.console-row .channel { padding: 6px 12px; background: alpha(currentColor, 0.035); }
+.console-row .channel { padding: 6px 10px; background: alpha(currentColor, 0.035); }
+.console-row .fx-panel { padding: 6px 10px; background: alpha(currentColor, 0.035); }
+.console-row .fx-panel .eq-header { padding: 4px 10px; }
+.console-row .fx-panel .eq-header .title-3 { font-size: 18px; }
+.console-row .fx-panel .eq-editor { padding: 4px 10px; }
+.console-row .fx-panel .eq-band-bar { padding: 2px 10px; }
+.console-row .fx-panel dropdown > button { min-height: 24px; padding: 0 6px; }
+.console-row .fx-panel .eq-panel button { min-height: 22px; }
 button.strip-tool:checked { background: var(--window-fg-color); color: var(--window-bg-color); }
 .console-row .channel button { min-height: 22px; }
 .console-row button.strip-tool, .console-row .strip-tool button { min-height: 18px; padding: 0 4px; font-size: 10px; }
@@ -191,7 +198,6 @@ button.chip.glow:checked { background-image: linear-gradient(to right, #e8a33d, 
 /* EQ */
 .eq-panel { background: #101419; color: #e3e8ec; border-radius: 8px; }
 .eq-header { padding: 12px 18px; border-bottom: 1px solid #30363c; }
-.eq-muted { color: #a8b2bc; font-size: 11px; }
 .eq-editor { padding: 12px 16px; border-top: 1px solid #30363c; }
 .eq-panel button { background: #252c33; color: #d8e0e7; border-color: #3b444e; box-shadow: none; min-height: 26px; padding: 2px 9px; font-size: 11px; }
 .eq-panel button:hover { background: #36414b; }
