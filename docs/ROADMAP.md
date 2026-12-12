@@ -40,8 +40,13 @@
 9. **Packaging**: README screenshots, AUR package, then Flathub. (Published: github.com/hanstammiste/idmix; the full dev history stays on the local branch `history-private`.)
 
 ## Next session
-- Console page (Inputs / Outputs / Monitor rows, TotalMix-style) is the first version for Stelf's
-  feedback: extend the rows as the owner asks; Loopback has routing only (no fader/mute exists).
+- Console page is the Mixer too: the input row follows the selected mix (Main / A / B / Reverb
+  sends, selector at the right), outputs and monitor rows below. First version for Stelf's
+  feedback. Faders are short (~130 px) while big windows leave room below: let the rows grow.
+  Pointer gestures (drag, click-to-jump setting, reverb knob, pan bar) were never exercised by a
+  human or tool; check them on the real window first. Loopback has routing only (no fader/mute).
+- HPF cutoff is adjustable (20-250 Hz, per mic input, popover next to the HPF chip); stored in
+  the `.state` file (`255 <input> 0 <i16 hex>`), untested on the device.
 - EQ redesigned in the FabFilter Pro-Q 4 style (dark graph, range selector, per-band enable,
   right-click menu, type-in band editor, phase panel with response curve); gain is now ±12 dB
   (GitHub issue 1), untested on the device. Maybe later: piano strip under the graph.

@@ -175,7 +175,7 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
         station(cr, X_SRC, y, if live { 9.0 } else { 6.0 }, live, &ink);
         ink(cr, if live { 1.0 } else { 0.45 });
         text(cr, 28.0, y + 4.0, name, 13.0);
-        hits.push((X_SRC, y, 9.0, "mixer"));
+        hits.push((X_SRC, y, 9.0, "console"));
     }
 
     // Mix stations.
@@ -196,7 +196,7 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
             mixc(cr, m, 1.0);
         }
         text(cr, x + 13.0, y + 5.0, label, 13.0);
-        hits.push((x + w / 2.0, y, w / 2.0, "mixer"));
+        hits.push((x + w / 2.0, y, w / 2.0, "console"));
     }
 
     // Monitor: follows its source (a mix, or computer 1–2 directly).

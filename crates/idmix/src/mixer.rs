@@ -55,6 +55,8 @@ struct StripW {
     solo: Option<gtk::ToggleButton>,
     fader: gtk::Scale,
     value: gtk::Label,
+    reverb: Option<gtk::Adjustment>,
+    input: usize,
 }
 
 /// A pair in one mix: one stereo strip, or two mono strips when unlinked.
@@ -101,7 +103,8 @@ fn fader() -> gtk::Scale {
     s.set_inverted(true);
     s.add_css_class("fader");
     s.add_css_class("small");
-    s.set_size_request(-1, 240);
+    s.set_size_request(-1, 112);
+    crate::taper::marks(&s, FADER_MAX);
     s
 }
 
@@ -113,13 +116,6 @@ fn pan_text(v: f64) -> String {
     }
 }
 
-fn pan_scale() -> gtk::Scale {
-    let s = crate::slider(-64.0, 64.0, 1.0);
-    s.set_size_request(72, -1);
-    s.add_mark(0.0, gtk::PositionType::Bottom, None);
-    s.set_tooltip_text(Some("Pan"));
-    s
-}
 
 fn toggle(label: &str, tooltip: &str, class: &str) -> gtk::ToggleButton {
     let b = gtk::ToggleButton::with_label(label);
@@ -452,6 +448,9 @@ impl Mixer {
             w.sub.set_label(&sub);
             w.fader.set_value(crate::taper::pos(s.level, FADER_MAX));
             w.value.set_label(&crate::taper::text(s.level, 1));
+            if let Some(a) = &w.reverb {
+                a.set_value(crate::taper::pos(st.strips[REVERB][w.input].level, FADER_MAX));
+            }
             if let Some(l) = &w.link {
                 l.set_active(linked);
             }
@@ -599,15 +598,17 @@ impl Mixer {
         q: usize,
         inputs: &'static [usize],
         meter: gtk::DrawingArea,
+        extras: &dyn Fn(&'static [usize]) -> gtk::Box,
         with_pan: bool,
         with_link: bool,
     ) -> StripW {
-        let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).hexpand(true).css_classes(["strip"]).build();
+        let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).width_request(84).hexpand(true).css_classes(["strip"]).build();
         let name = gtk::Label::builder().css_classes(["name"]).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(12).build();
         let sub = gtk::Label::builder().css_classes(["sub"]).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(13).build();
         self.renamable(q, &name);
         root.append(&name);
         root.append(&sub);
+        root.append(&extras(inputs));
         let link = with_link.then(|| toggle("Stereo", "Stereo pair (applies to every mix)", "chip"));
         if let Some(l) = &link {
             l.set_halign(gtk::Align::Center);
@@ -620,11 +621,12 @@ impl Mixer {
             });
         }
         // Every strip has a pan row so all strips line up; stereo strips keep it as an empty slot.
-        let slot = pan_scale();
+        let slot = crate::strip_controls::pan();
         slot.set_halign(gtk::Align::Center);
-        root.append(&slot);
+        let pan_view = crate::strip_controls::pan_view(&slot);
+        root.append(&pan_view);
         if !with_pan {
-            slot.set_opacity(0.0);
+            pan_view.set_opacity(0.0);
             slot.set_can_target(false);
             slot.set_can_focus(false);
         }
@@ -655,13 +657,12 @@ impl Mixer {
             let me = self.clone();
             b.connect_toggled(move |b| me.set_solo(inputs, b.is_active()));
         }
-        if mute.is_some() {
-            root.append(&ms);
-        }
+        ms.set_height_request(24);
+        root.append(&ms);
         // Every strip's fader sits at the same baseline (the master has no link or M/S rows).
         let row = gtk::Box::builder().spacing(4).halign(gtk::Align::Center).vexpand(true).valign(gtk::Align::End).build();
         let f = fader();
-        meter.set_size_request(-1, 240);
+        meter.set_content_height(112);
         meter.set_valign(gtk::Align::Fill);
         row.append(&f);
         row.append(&meter);
@@ -670,6 +671,9 @@ impl Mixer {
         root.append(&value);
         let (me, v) = (self.clone(), value.clone());
         f.connect_value_changed(move |f| {
+            if me.updating.get() {
+                return;
+            }
             let db = quantise(crate::taper::db(f.value(), FADER_MAX));
             v.set_label(&crate::taper::text(db, 1));
             // A stereo strip is hard left / hard right at one level.
@@ -684,12 +688,32 @@ impl Mixer {
                     }
                 }
             }
+            me.refresh_pair(q);
         });
-        StripW { root, name, sub, link, pan, mute, solo, fader: f, value }
+        let reverb = (inputs[0] < REVERB_INPUTS).then(|| {
+            let adj = gtk::Adjustment::new(0.0, 0.0, 100.0, 0.5, 5.0, 0.0);
+            root.append(&crate::strip_controls::reverb(&adj));
+            let me = self.clone();
+            adj.connect_value_changed(move |a| {
+                if me.updating.get() {
+                    return;
+                }
+                let db = quantise(crate::taper::db(a.value(), FADER_MAX));
+                for &i in inputs {
+                    me.edit(REVERB, i, |st| st.level = db);
+                }
+                me.refresh_pair(q);
+            });
+            adj
+        });
+        if reverb.is_none() {
+            root.append(&gtk::Box::builder().height_request(26).build());
+        }
+        StripW { root, name, sub, link, pan, mute, solo, fader: f, value, reverb, input: inputs[0] }
     }
 
     /// A pair's strips in one mix, appended to `board`.
-    fn pair(self: &Rc<Self>, mix: usize, q: usize, board: &gtk::Box, meter: &dyn Fn(usize, usize) -> gtk::DrawingArea) -> PairW {
+    fn pair(self: &Rc<Self>, mix: usize, q: usize, board: &gtk::Box, meter: &dyn Fn(usize, usize) -> gtk::DrawingArea, extras: &dyn Fn(&'static [usize]) -> gtk::Box) -> PairW {
         // `inputs` slices must live as long as the closures; pairs are fixed, so leak-free statics.
         static BOTH: [[usize; 2]; PAIRS] = {
             let mut a = [[0; 2]; PAIRS];
@@ -710,11 +734,11 @@ impl Mixer {
             a
         };
         let fader_mix = mix != REVERB;
-        let stereo = self.strip(mix, q, &BOTH[q], meter(2 * q, 2 * q + 1), false, fader_mix);
+        let stereo = self.strip(mix, q, &BOTH[q], meter(2 * q, 2 * q + 1), extras, false, fader_mix);
         board.append(&stereo.root);
         let members = [0, 1].map(|side| {
             let i = 2 * q + side;
-            let w = self.strip(mix, q, std::slice::from_ref(&ONE[i]), meter(i, i), fader_mix, fader_mix);
+            let w = self.strip(mix, q, std::slice::from_ref(&ONE[i]), meter(i, i), extras, fader_mix, fader_mix);
             board.append(&w.root);
             w
         });
@@ -728,11 +752,13 @@ impl Mixer {
         root.append(&gtk::Label::builder().label("master").css_classes(["sub"]).build());
         let row = gtk::Box::builder().spacing(4).halign(gtk::Align::Center).vexpand(true).valign(gtk::Align::End).build();
         let f = fader();
+        f.clear_marks();
+        crate::taper::marks(&f, 0.0);
         f.set_sensitive(mix != MAIN);
         row.append(&f);
         for side in 0..2 {
             let m = mix_meter(2 * mix + side, 2 * mix + side);
-            m.set_size_request(-1, 240);
+            m.set_content_height(112);
             row.append(&m);
         }
         root.append(&row);
@@ -751,86 +777,55 @@ impl Mixer {
         self.masters.borrow_mut().push(f);
     }
 
-    /// Builds the mixer page: every mix (and the reverb sends) as a board of strips, stacked in
-    /// one scrolling page, with a rail of large buttons on the right that jump to each board.
-    /// Returns the page and a box for the Comfort Reverb settings under the reverb board.
+    /// Only the selected mix occupies the Console's inputs row.
     pub fn page(
         self: &Rc<Self>,
         meter: &dyn Fn(usize, usize) -> gtk::DrawingArea,
         mix_meter: &dyn Fn(usize, usize) -> gtk::DrawingArea,
+        extras: &dyn Fn(&'static [usize]) -> gtk::Box,
     ) -> (gtk::Box, gtk::Box) {
-        let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(28).margin_top(20).margin_bottom(28).build();
-        let scroll = gtk::ScrolledWindow::builder().child(&content).hexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
-        let rail = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).margin_top(20).margin_end(20).margin_start(12).css_classes(["mixrail"]).build();
-        let classes = ["line-main", "line-a", "line-b", "line-reverb"];
-        let reverb_settings = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_top(12).build();
+        let stack = gtk::Stack::builder().hhomogeneous(false).vhomogeneous(false).hexpand(true).build();
+        let rail = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).margin_start(8).build();
+        let reverb_settings = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
         let mut all_pairs = Vec::new();
-        let mut sections: Vec<(gtk::Box, gtk::ToggleButton)> = Vec::new();
         let mut group: Option<gtk::ToggleButton> = None;
         for m in 0..=REVERB {
             let name = if m == REVERB { "Reverb sends" } else { MIX_NAMES[m] };
-            let section = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).margin_start(28).build();
-            let head = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-            head.append(&gtk::Box::builder().css_classes([classes[m], "swatch", "swatch-l"]).valign(gtk::Align::Center).build());
-            head.append(&gtk::Label::builder().label(name).css_classes(["heading-xl"]).build());
-            if m == MAIN {
-                head.append(&gtk::Label::builder().label("Double-click a name to rename · S solos within Main").hexpand(true).xalign(1.0).css_classes(["dim-label-s"]).build());
-            }
-            section.append(&head);
+            let section = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
             let board = gtk::Box::builder().css_classes(["board", ["board-main", "board-a", "board-b", "board-reverb"][m]]).build();
             let n = if m == REVERB { REVERB_INPUTS / 2 } else { PAIRS };
-            let pairs: Vec<PairW> = (0..n).map(|q| self.pair(m, q, &board, meter)).collect();
+            let pairs: Vec<PairW> = (0..n).map(|q| self.pair(m, q, &board, meter, extras)).collect();
             if m == REVERB {
                 *self.reverb_rows.borrow_mut() = pairs;
             } else {
                 self.master(m, &board, mix_meter);
                 all_pairs.push(pairs);
             }
-            // Wide boards scroll sideways on their own; the page scrolls vertically.
-            // Strips share the width; no sideways scrolling.
-            board.set_homogeneous(true);
-            section.append(&board);
+            let scroll = gtk::ScrolledWindow::builder().child(&board).vscrollbar_policy(gtk::PolicyType::Never).hexpand(true).propagate_natural_height(true).build();
+            section.append(&scroll);
             if m == REVERB {
-                section.append(&gtk::Label::builder()
-                    .label("How much of each channel feeds the Comfort Reverb; the send follows the channel's Main Mix pan.")
-                    .xalign(0.0).wrap(true).css_classes(["dim-label-s"]).build());
                 section.append(&reverb_settings);
             }
-            content.append(&section);
-
-            let label = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-            label.append(&gtk::Box::builder().css_classes([classes[m], "swatch", "swatch-l"]).valign(gtk::Align::Center).build());
+            stack.add_named(&section, Some(&m.to_string()));
+            let label = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            label.append(&gtk::Box::builder().css_classes([["line-main", "line-a", "line-b", "line-reverb"][m], "swatch"]).valign(gtk::Align::Center).build());
             label.append(&gtk::Label::new(Some(name)));
-            let b = gtk::ToggleButton::builder().child(&label).css_classes(["railbutton"]).build();
+            let b = gtk::ToggleButton::builder().child(&label).tooltip_text(name).css_classes(["railbutton"]).build();
             b.set_group(group.as_ref());
             group.get_or_insert_with(|| b.clone());
-            let (sc, sec, ct) = (scroll.clone(), section.clone(), content.clone());
-            b.connect_clicked(move |_| {
-                if let Some(p) = sec.compute_point(&ct, &gtk::graphene::Point::new(0.0, 0.0)) {
-                    sc.vadjustment().set_value(f64::from(p.y()) - 12.0);
+            let st = stack.clone();
+            b.connect_toggled(move |b| {
+                if b.is_active() {
+                    st.set_visible_child_name(&m.to_string());
                 }
             });
             rail.append(&b);
-            sections.push((section, b));
         }
-        // Light the rail button of the board at the top of the view.
-        let ct = content.clone();
-        scroll.vadjustment().connect_value_changed(move |adj| {
-            let top = adj.value() + 40.0;
-            let current = sections
-                .iter()
-                .rev()
-                .find(|(sec, _)| sec.compute_point(&ct, &gtk::graphene::Point::new(0.0, 0.0)).is_some_and(|p| f64::from(p.y()) <= top))
-                .or(sections.first());
-            if let Some((_, b)) = current {
-                b.set_active(true);
-            }
-        });
-        if let Some(b) = &group {
-            b.set_active(true);
-        }
+        if let Some(b) = &group { b.set_active(true); }
         let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        body.append(&scroll);
+        body.set_vexpand(false);
+        body.set_valign(gtk::Align::Start);
+        body.append(&stack);
         body.append(&rail);
         *self.pairs.borrow_mut() = all_pairs;
         self.refresh_all();

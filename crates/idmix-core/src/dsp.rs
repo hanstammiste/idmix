@@ -315,7 +315,7 @@ mod tests {
 
     #[test]
     fn hpf_banks_use_each_sample_rate_and_half_output_mix() {
-        let b = Band { kind: FilterType::HighPass2, freq: 100.0, gain_db: 0.0, q: 0.707 };
+        let b = Band { kind: FilterType::HighPass2, freq: 180.0, gain_db: 0.0, q: 0.707 };
         let banks = hpf_payloads(b.freq);
         assert_eq!(banks.len(), 6);
         for (bytes, fs) in banks.iter().zip(PREAMP_RATES) {

@@ -38,7 +38,7 @@ headerbar.band button.flat { color: #ffffff; }
 .heading-l { font-weight: 700; font-size: 15px; }
 .hairline { border-top: 1px solid alpha(currentColor, 0.15); }
 
-.hero { font-size: 64px; font-weight: 700; letter-spacing: -0.04em; }
+.hero { font-size: 54px; font-weight: 700; letter-spacing: -0.04em; }
 .hero-unit { font-size: 16px; font-weight: 500; margin-top: 10px; }
 .ticks { font-size: 11px; color: alpha(var(--window-fg-color), 0.55); }
 .small-label { font-size: 12px; font-weight: 700; }
@@ -74,18 +74,20 @@ switch:checked slider { background: var(--window-bg-color); }
 scale highlight { background: var(--window-fg-color); }
 scale slider { background: var(--window-bg-color); border: 2px solid var(--window-fg-color); box-shadow: none; min-width: 20px; min-height: 20px; }
 /* The monitor fader: a console fader cap with a centre line, on a narrow track. */
-scale.fader trough { min-width: 6px; border-radius: 3px; }
+scale.fader trough { min-width: 6px; border-radius: 3px; padding: 0; }
 scale.fader highlight { background: var(--window-fg-color); border-radius: 3px; }
 scale.fader slider {
   transform: none;
-  min-width: 46px;
-  min-height: 26px;
-  margin: 0 -20px;
+  min-width: 40px;
+  min-height: 22px;
+  margin: -13px -19px;
   border-radius: 4px;
   border: 2px solid var(--window-fg-color);
   background-color: var(--window-bg-color);
   background-image: linear-gradient(to bottom, transparent 10px, #e2231a 10px, #e2231a 12px, transparent 12px);
 }
+scale.fader marks.top { margin-right: 19px; }
+scale.fader.small marks.top { margin-right: 14px; }
 scale.fader mark indicator { min-width: 8px; min-height: 1px; color: alpha(var(--window-fg-color), 0.5); }
 scale.fader mark label { font-size: 11px; color: alpha(var(--window-fg-color), 0.65); }
 
@@ -97,14 +99,20 @@ scale.fader mark label { font-size: 11px; color: alpha(var(--window-fg-color), 0
 .line-b { background: #16a34a; }
 .line-reverb { background: #f59e0b; }
 
-/* Mixer: a tab per mix, then a board of channel strips. */
+/* Selected mix and dense Console strips. */
 .heading-xl { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
-.swatch.swatch-l { min-width: 26px; min-height: 8px; border-radius: 4px; }
-button.railbutton { min-width: 150px; min-height: 56px; border-radius: 8px; border: 2px solid alpha(var(--window-fg-color), 0.25); background: none; box-shadow: none; font-weight: 700; font-size: 15px; padding: 0 16px; }
+button.railbutton { min-width: 112px; min-height: 36px; border-radius: 4px; border: 2px solid alpha(var(--window-fg-color), 0.25); background: none; box-shadow: none; font-weight: 700; font-size: 12px; padding: 0 8px; }
 button.railbutton:hover { border-color: alpha(var(--window-fg-color), 0.6); }
 button.railbutton:checked { border-color: var(--window-fg-color); background: alpha(var(--window-fg-color), 0.06); }
 .board { border-top: 1px solid alpha(currentColor, 0.15); }
-.strip { padding: 14px 4px 12px; min-width: 64px; border-right: 1px solid alpha(currentColor, 0.12); }
+.strip { padding: 4px; min-width: 76px; border-right: 1px solid alpha(currentColor, 0.12); }
+button.strip-tool, .strip-tool button { min-height: 18px; padding: 0 4px; font-size: 10px; }
+scale.pan { padding: 4px 8px; }
+scale.pan trough { min-height: 3px; background: alpha(currentColor, 0.15); }
+scale.pan slider { opacity: 0; min-width: 0; min-height: 0; margin: 0; border: 0; }
+scale.reverb-dial { min-width: 26px; min-height: 26px; padding: 0; }
+scale.reverb-dial contents, scale.reverb-dial trough, scale.reverb-dial slider, scale.reverb-dial highlight { opacity: 0; min-width: 0; min-height: 0; margin: 0; padding: 0; border: 0; }
+scale.reverb-dial:focus-visible { outline: 1px solid #f59e0b; border-radius: 50%; }
 .strip .name { font-weight: 700; font-size: 13px; }
 .strip .sub { font-size: 11px; color: alpha(var(--window-fg-color), 0.6); }
 .strip .value { font-weight: 700; font-size: 13px; }
@@ -117,7 +125,10 @@ button.railbutton:checked { border-color: var(--window-fg-color); background: al
 .ms button.solo:checked { background: #e2231a; border-color: #e2231a; color: #ffffff; }
 button.chip { font-size: 11px; font-weight: 700; padding: 1px 9px; min-height: 0; border-radius: 999px; border: 1.5px solid alpha(var(--window-fg-color), 0.35); background: none; box-shadow: none; }
 button.chip:checked { background: var(--window-fg-color); border-color: var(--window-fg-color); color: var(--window-bg-color); }
-scale.fader.small slider { min-width: 34px; min-height: 20px; margin: 0 -14px; background-image: linear-gradient(to bottom, transparent 7px, #e2231a 7px, #e2231a 9px, transparent 9px); }
+/* Half-cap margins put the centre line, rather than the bottom edge, on the value. */
+scale.fader.small slider { min-width: 30px; min-height: 16px; margin: -10px -14px; background-image: linear-gradient(to bottom, transparent 7px, #e2231a 7px, #e2231a 9px, transparent 9px); }
+scale.fader.small mark label { font-size: 8px; }
+scale.fader.small mark indicator { min-width: 3px; }
 .board-main scale.fader highlight { background: #e2231a; }
 .board-a scale.fader highlight { background: #0a6fd6; }
 .board-b scale.fader highlight { background: #16a34a; }
@@ -149,9 +160,10 @@ button.key.key-s { min-height: 36px; font-size: 13px; padding: 0 8px; }
 
 /* Mic input channel panels. */
 .console-row { padding: 8px 0; }
-.console-row .strip { padding: 0 8px 0 0; }
+.console-row .strip { padding: 3px 4px; }
 .console-row .channel { padding-right: 12px; }
 .console-row .channel button { min-height: 22px; }
+.console-row button.strip-tool, .console-row .strip-tool button { min-height: 18px; padding: 0 4px; font-size: 10px; }
 .console-row button.key { min-height: 30px; font-size: 13px; padding: 0 10px; }
 .console-row button.key.key-s { min-height: 26px; font-size: 12px; padding: 0 6px; }
 .console-row row { min-height: 36px; }

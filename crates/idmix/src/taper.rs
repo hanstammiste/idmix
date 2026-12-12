@@ -27,6 +27,19 @@ pub fn text(db: f64, digits: usize) -> String {
     if db <= FLOOR_DB { "\u{2212}\u{221e}".into() } else { format!("{db:.digits$}").replace('-', "\u{2212}") }
 }
 
+/// Scale marks share exactly the fader's taper, including its real upper limit.
+pub fn marks(scale: &gtk::Scale, max: f64) {
+    use gtk::prelude::*;
+    let top = if max > 0.0 { "+6" } else { "0" };
+    scale.add_mark(pos(max, max), gtk::PositionType::Left, Some(top));
+    if max > 0.0 {
+        scale.add_mark(pos(0.0, max), gtk::PositionType::Left, Some("0"));
+    }
+    for (db, text) in [(-10.0, "−10"), (-20.0, "−20"), (-40.0, "−40"), (-128.0, "−∞")] {
+        scale.add_mark(pos(db, max), gtk::PositionType::Left, Some(text));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{db, pos};

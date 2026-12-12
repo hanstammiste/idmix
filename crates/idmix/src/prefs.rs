@@ -63,6 +63,22 @@ pub fn set_phantom_hold(secs: f64) {
     set("phantom_hold", &format!("{secs:.1}"));
 }
 
+pub fn fader_jump() -> bool {
+    get("fader_jump").is_some_and(|v| v == "true")
+}
+
+pub fn set_fader_jump(on: bool) {
+    set("fader_jump", if on { "true" } else { "false" });
+    apply_fader_jump(on);
+}
+
+pub fn apply_fader_jump(on: bool) {
+    use gtk::prelude::*;
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_property("gtk-primary-button-warps-slider", on);
+    }
+}
+
 /// Meter zones: yellow and red thresholds (dBFS) and the three colours.
 pub fn meter_zones() -> crate::meter::Zones {
     let num = |k: &str, d: f64| get(k).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).unwrap_or(d);

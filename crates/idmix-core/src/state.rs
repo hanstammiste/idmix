@@ -27,6 +27,7 @@ fn path(serial: &str) -> Option<PathBuf> {
 }
 
 /// Text format, one parameter per line: `unit ch cs hexbytes`.
+/// Host-only HPF cutoffs use `255 input 0` with an i16 little-endian Hz value.
 fn parse(text: &str) -> Snapshot {
     text.lines()
         .filter_map(|l| {
@@ -65,6 +66,19 @@ pub fn save(serial: &str, s: &Snapshot) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hpf_cutoffs_round_trip_per_input() {
+        use crate::controls::{Ctl, Value};
+
+        let snap: Snapshot = [(Ctl::HpfFreq(0), 180), (Ctl::HpfFreq(1), 75)]
+            .map(|(ctl, hz)| (ctl.param(), ctl.kind().encode(Value::Int(hz))))
+            .into();
+        let text = format(&snap);
+        assert!(text.contains("255 0 0 b400\n"));
+        assert!(text.contains("255 1 0 4b00\n"));
+        assert_eq!(parse(&text), snap);
+    }
 
     #[test]
     fn text_round_trip() {

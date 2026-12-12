@@ -139,8 +139,10 @@ pub enum Ctl {
     Lift(u8),
     // Input processing (index = input; idmix shows mic inputs 0-1)
     Trim(u8),
-    /// High-pass filter on/off; the cutoff is fixed (as in Audient's software).
+    /// Dedicated high-pass filter on/off, mic inputs 0-1 only.
     Hpf(u8),
+    /// Host-side cutoff in Hz, 20..=250; the device cannot report it.
+    HpfFreq(u8),
     RecordFx(u8),
     DspOrder(u8),
     CompAttack(u8),
@@ -205,6 +207,8 @@ impl Ctl {
             Lift(a) => p(1, a, 10),
             Trim(a) => p(7, a, 15),
             Hpf(a) => p(1, a, 11),
+            // Unit 255 is host-only state, never a USB parameter.
+            HpfFreq(a) => p(255, a, 0),
             RecordFx(a) => p(1, a, 13),
             DspOrder(a) => p(7, a, 5),
             CompAttack(a) => p(7, a, 0),
@@ -242,7 +246,7 @@ impl Ctl {
             DspOrder(_) | TalkbackSource | SgTrigger | SgStatus | SgResult(_) => Kind::U8,
             SgDuration | SgCountdown => Kind::I32,
             SgTarget(_) => Kind::Db,
-            ReverbDamping => Kind::I16,
+            ReverbDamping | HpfFreq(_) => Kind::I16,
             MonitorVolume | DimAmount | OutVolume(_) | Gain(_) | Send { .. } | MixMaster(_) => Kind::Db,
             ClockSource | OpticalInMode | FrontMeterSource | MonoChannel | MonitorSource | Route(_) | Impedance(_) => Kind::U8,
             _ => Kind::Bool,
@@ -294,6 +298,7 @@ impl Ctl {
             Ctl::Lift(a) => format!("Input {} LIFT", a + 1),
             Ctl::Trim(a) => format!("Input {} preamp trim", a + 1),
             Ctl::Hpf(a) => format!("Input {} high-pass filter", a + 1),
+            Ctl::HpfFreq(a) => format!("Input {} high-pass cutoff", a + 1),
             Ctl::RecordFx(a) => format!("{} Record FX", input_name(a)),
             Ctl::DspOrder(a) => format!("{} processing order", input_name(a)),
             Ctl::SgArmed(a) => format!("Input {} Smartgain armed", a + 1),
@@ -351,7 +356,7 @@ impl Ctl {
         v.extend((0..ROUTE_DESTS).map(Route));
         v.extend((0..MIC_INPUTS).flat_map(|a| {
             [
-                Gain(a), InMute(a), Phantom(a), Impedance(a), Hmx(a), Lift(a), Trim(a), Hpf(a), SgArmed(a), SgTarget(a),
+                Gain(a), InMute(a), Phantom(a), Impedance(a), Hmx(a), Lift(a), Trim(a), Hpf(a), HpfFreq(a), SgArmed(a), SgTarget(a),
                 SgResult(a),
             ]
         }));
@@ -453,8 +458,8 @@ pub fn optical_channels(mode: i32, rate: i32) -> u8 {
 pub const FRONT_METER_SOURCES: &[Choice] = &[("Main", 0), ("Phones", 1)];
 /// Compressor ratios offered by Audient's software.
 pub const COMP_RATIOS: &[Choice] = &[("2:1", 2), ("4:1", 4), ("8:1", 8), ("16:1", 16)];
-/// Fixed input high-pass cutoff (Hz): Audient's default.
-pub const HPF_HZ: f64 = 100.0;
+/// Default input high-pass cutoff (Hz).
+pub const HPF_DEFAULT_HZ: i32 = 100;
 
 /// Smartgain target levels named as in the iD2 documentation (dBFS).
 pub const SG_TARGETS: &[Choice] = &[("Safe (−18 dBFS)", -18), ("Standard (−12 dBFS)", -12), ("Impact (−9 dBFS)", -9), ("Hot (−6 dBFS)", -6)];
