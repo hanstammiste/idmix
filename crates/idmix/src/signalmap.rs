@@ -435,6 +435,23 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
     }
 }
 
+fn station(cr: &gtk::cairo::Context, x: f64, y: f64, r: f64, live: bool, ink: &dyn Fn(&gtk::cairo::Context, f64)) {
+    cr.new_sub_path();
+    cr.arc(x, y, r, 0.0, TAU);
+    // Hollow station: the window background shows through; the ring is the line or faint ink.
+    cr.set_line_width(if live { 5.0 } else { 2.5 });
+    ink(cr, if live { 1.0 } else { 0.3 });
+    let _ = cr.stroke();
+}
+
+fn rounded(cr: &gtk::cairo::Context, x: f64, y: f64, w: f64, h: f64) {
+    let r = h / 2.0;
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -TAU / 4.0, TAU / 4.0);
+    cr.arc(x + r, y + r, r, TAU / 4.0, 3.0 * TAU / 4.0);
+    cr.close_path();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -453,21 +470,4 @@ mod tests {
             assert!(hit_at(&hits, x + TRUNK_GAP / 2.0, 64.0).is_none());
         }
     }
-}
-
-fn station(cr: &gtk::cairo::Context, x: f64, y: f64, r: f64, live: bool, ink: &dyn Fn(&gtk::cairo::Context, f64)) {
-    cr.new_sub_path();
-    cr.arc(x, y, r, 0.0, TAU);
-    // Hollow station: the window background shows through; the ring is the line or faint ink.
-    cr.set_line_width(if live { 5.0 } else { 2.5 });
-    ink(cr, if live { 1.0 } else { 0.3 });
-    let _ = cr.stroke();
-}
-
-fn rounded(cr: &gtk::cairo::Context, x: f64, y: f64, w: f64, h: f64) {
-    let r = h / 2.0;
-    cr.new_sub_path();
-    cr.arc(x + w - r, y + r, r, -TAU / 4.0, TAU / 4.0);
-    cr.arc(x + r, y + r, r, TAU / 4.0, 3.0 * TAU / 4.0);
-    cr.close_path();
 }
