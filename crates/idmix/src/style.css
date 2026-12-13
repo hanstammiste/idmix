@@ -85,8 +85,8 @@ scale.fader slider {
   border-radius: 4px;
   border: 2px solid var(--window-fg-color);
   background-color: var(--window-bg-color);
-  background-image: linear-gradient(to bottom, #e2231a, #e2231a), linear-gradient(to bottom, #e2231a, #e2231a);
-  background-size: 2px 100%, 8px 2px;
+  background-image: linear-gradient(to bottom, #e2231a, #e2231a);
+  background-size: 8px 2px;
   background-position: center;
   background-repeat: no-repeat;
 }

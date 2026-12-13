@@ -795,43 +795,35 @@ impl Mixer {
         PairW { stereo, members }
     }
 
-    /// The master strip of a fader mix (Main's isn't adjustable, as in the vendor app).
+    /// The master strip of Mix A or B. Main has none: its level isn't adjustable on the iD2, and
+    /// the Monitor row already meters the Main outputs.
     fn master(self: &Rc<Self>, mix: usize, board: &gtk::Box, mix_meter: &dyn Fn(usize, usize) -> gtk::DrawingArea) {
         let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).css_classes(["strip", "master"]).build();
-        root.append(&gtk::Label::builder().label(["Main out", "Mix A", "Mix B"][mix]).css_classes(["name"]).build());
-        root.append(&gtk::Label::builder().label(if mix == MAIN { "fixed" } else { "master" }).css_classes(["sub"]).build());
-        if mix == MAIN {
-            root.set_tooltip_text(Some("Main master level is fixed on the iD2"));
-        }
+        root.append(&gtk::Label::builder().label(["Main", "Mix A", "Mix B"][mix]).css_classes(["name"]).build());
+        root.append(&gtk::Label::builder().label("master").css_classes(["sub"]).build());
         // Match the input strips' tool, link, pan and M/S rows.
         root.append(&gtk::Box::builder().height_request(100).build());
         let row = gtk::Box::builder().spacing(4).halign(gtk::Align::Center).vexpand(true).build();
-        let f = (mix != MAIN).then(|| fader(0.0));
-        if let Some(f) = &f {
-            row.append(f);
-        }
+        let f = fader(0.0);
+        row.append(&f);
         for side in 0..2 {
             let m = mix_meter(2 * mix + side, 2 * mix + side);
             m.set_content_height(96);
             row.append(&m);
         }
         root.append(&row);
-        if let Some(f) = f {
-            let value = gtk::Label::builder().css_classes(["value"]).build();
-            root.append(&value);
-            let me = self.clone();
-            f.connect_value_changed(move |f| {
-                let db = quantise(crate::taper::db(f.value(), 0.0));
-                value.set_label(&crate::taper::text(db, 1));
-                if !me.updating.get() {
-                    me.send(Ctl::MixMaster(2 * mix as u8), db);
-                    me.send(Ctl::MixMaster(2 * mix as u8 + 1), db);
-                }
-            });
-            self.masters.borrow_mut().push((mix, f));
-        } else {
-            root.append(&gtk::Label::builder().label("Read only").css_classes(["sub"]).build());
-        }
+        let value = gtk::Label::builder().css_classes(["value"]).build();
+        root.append(&value);
+        let me = self.clone();
+        f.connect_value_changed(move |f| {
+            let db = quantise(crate::taper::db(f.value(), 0.0));
+            value.set_label(&crate::taper::text(db, 1));
+            if !me.updating.get() {
+                me.send(Ctl::MixMaster(2 * mix as u8), db);
+                me.send(Ctl::MixMaster(2 * mix as u8 + 1), db);
+            }
+        });
+        self.masters.borrow_mut().push((mix, f));
         root.append(&gtk::Box::builder().height_request(28).build());
         board.append(&root);
     }
@@ -858,7 +850,9 @@ impl Mixer {
             if m == REVERB {
                 *self.reverb_rows.borrow_mut() = pairs;
             } else {
-                self.master(m, &board, mix_meter);
+                if m != MAIN {
+                    self.master(m, &board, mix_meter);
+                }
                 all_pairs.push(pairs);
             }
             // Keep the overflow scrollbar exposed, with its own space below the strips.
