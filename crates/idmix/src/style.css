@@ -32,6 +32,9 @@ headerbar.band button.flat { color: #ffffff; }
 .tabs button:hover { color: #ffffff; }
 .tabs button:checked { color: #ffffff; background: none; }
 .tabs button:focus-visible { outline: 2px solid #e2231a; outline-offset: -2px; }
+headerbar.band button.settings-button { color: #ffffff; background: none; box-shadow: none; padding: 6px; min-width: 24px; }
+headerbar.band button.settings-button:checked { color: #e2231a; background: alpha(#ffffff, 0.1); }
+headerbar.band button.settings-button:focus-visible { outline: 2px solid #e2231a; outline-offset: -2px; }
 .tabs .dot { min-width: 9px; min-height: 9px; border-radius: 999px; background: transparent; }
 .tabs button:checked .dot { background: #e2231a; }
 
@@ -44,6 +47,9 @@ headerbar.band button.flat { color: #ffffff; }
 .ticks { font-size: 11px; color: alpha(var(--window-fg-color), 0.55); }
 .small-label { font-size: 12px; font-weight: 700; }
 .level-history { padding-bottom: 1px; }
+.smartgain-scrim { background: alpha(#000000, 0.5); }
+.smartgain-card { background: var(--window-bg-color); color: var(--window-fg-color); border: 1px solid alpha(var(--window-fg-color), 0.25); border-radius: 12px; padding: 18px; }
+.smartgain-background { filter: blur(2px); }
 .history-source > button { min-height: 20px; padding: 0 4px; font-size: 11px; }
 .dim-label-s { font-size: 11px; color: alpha(var(--window-fg-color), 0.6); }
 
@@ -112,7 +118,7 @@ scale.fader mark label { font-size: 11px; color: alpha(var(--window-fg-color), 0
 .mix-selector button:checked { background: alpha(var(--window-fg-color), 0.1); border-color: var(--window-fg-color); }
 .strip { padding: 4px; min-width: 76px; border-right: 1px solid alpha(currentColor, 0.12); }
 button.strip-tool, .strip-tool button { min-height: 18px; padding: 0 4px; font-size: 10px; }
-scale.pan { padding: 4px 8px; }
+scale.pan { padding: 4px 8px; min-width: 0; }
 scale.pan trough { min-height: 3px; background: alpha(currentColor, 0.15); }
 scale.pan slider { opacity: 0; min-width: 0; min-height: 0; margin: 0; border: 0; }
 .strip .name { font-weight: 700; font-size: 13px; }

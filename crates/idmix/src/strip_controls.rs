@@ -77,6 +77,9 @@ pub fn pan() -> gtk::Scale {
 
 pub fn pan_view(scale: &gtk::Scale) -> gtk::Overlay {
     let overlay = gtk::Overlay::new();
+    overlay.set_overflow(gtk::Overflow::Hidden);
+    overlay.set_halign(gtk::Align::Fill);
+    scale.set_halign(gtk::Align::Fill);
     overlay.set_child(Some(scale));
     let area = gtk::DrawingArea::builder().can_target(false).build();
     let weak = scale.downgrade();
@@ -84,10 +87,13 @@ pub fn pan_view(scale: &gtk::Scale) -> gtk::Overlay {
         let Some(s) = weak.upgrade() else { return };
         let ink = a.color();
         let (cx, cy) = (f64::from(w) / 2.0, f64::from(h) / 2.0);
-        let end = cx + s.value() / 64.0 * (cx - 9.0);
+        cr.rectangle(8.0, 0.0, (f64::from(w) - 16.0).max(0.0), f64::from(h));
+        cr.clip();
+        let end = cx + s.value().clamp(-64.0, 64.0) / 64.0 * (cx - 9.0).max(0.0);
         cr.set_source_rgba(ink.red().into(), ink.green().into(), ink.blue().into(), 0.8);
         cr.rectangle(cx.min(end), cy - 2.0, (end - cx).abs(), 4.0);
         let _ = cr.fill();
+        cr.rectangle(end - 1.0, cy - 4.0, 2.0, 8.0);
         cr.rectangle(cx - 0.5, cy - 5.0, 1.0, 10.0);
         let _ = cr.fill();
     });
@@ -96,6 +102,7 @@ pub fn pan_view(scale: &gtk::Scale) -> gtk::Overlay {
         if let Some(a) = weak.upgrade() { a.queue_draw(); }
     });
     overlay.add_overlay(&area);
+    overlay.set_clip_overlay(&area, true);
     overlay
 }
 

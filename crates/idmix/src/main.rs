@@ -108,6 +108,7 @@ struct Ui {
     status: adw::StatusPage,
     switcher: gtk::Box,
     serial: adw::ActionRow,
+    serial_reveal: gtk::ToggleButton,
     firmware: adw::ActionRow,
     toasts: adw::ToastOverlay,
     sync_page: gtk::Label,
@@ -194,7 +195,8 @@ impl Ui {
                     self.banner.set_title("Demo: a simulated iD2. Nothing is sent to any hardware.");
                     self.banner.set_revealed(true);
                 }
-                self.serial.set_subtitle(&serial);
+                self.serial_reveal.set_active(false);
+                self.serial.set_subtitle("Hidden");
                 if !demo { self.eq.attach(&serial); }
                 *self.serial_no.borrow_mut() = serial;
                 self.firmware.set_subtitle(&firmware);
@@ -559,7 +561,7 @@ fn sync_page(ui: &Rc<Ui>) {
         b.connect_clicked(move |_| u.choose(choice));
         buttons.append(&b);
     }
-    let hint = gtk::Label::new(Some("You can choose a default on the Device page."));
+    let hint = gtk::Label::new(Some("You can choose a default in Settings."));
     hint.add_css_class("dim-label");
     buttons.append(&hint);
     page.append(&buttons);
@@ -663,7 +665,7 @@ fn phantom_label(on: bool) -> &'static str {
     if on { "48V on" } else { "48V" }
 }
 
-/// 48V phantom power: turning it on needs the button held (time set on the Device page), so a
+/// 48V phantom power: turning it on needs the button held (time set in Settings), so a
 /// stray click can't send 48V into a mic that can't take it. Turning it off is a plain click.
 /// The button is dim red when off and bright red when on; while held, bright red fills it from
 /// left to right over the hold time.
@@ -1220,25 +1222,6 @@ fn channel_panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
     panel
 }
 
-fn detail_button(detail: &gtk::Stack, name: &str, label: &str) -> gtk::Button {
-    let b = gtk::Button::with_label(label);
-    let (stack, name) = (detail.clone(), name.to_owned());
-    b.connect_clicked(move |_| stack.set_visible_child_name(&name));
-    b
-}
-
-fn detail_page(detail: &gtk::Stack, title: &str, child: &impl IsA<gtk::Widget>) -> gtk::Box {
-    let page = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12)
-        .margin_top(12).margin_bottom(16).margin_start(16).margin_end(16).build();
-    let head = gtk::Box::builder().spacing(16).build();
-    head.append(&detail_button(detail, "board", "Back to Console"));
-    head.append(&gtk::Label::builder().label(title).css_classes(["heading-xl"]).build());
-    page.append(&head);
-    child.set_vexpand(true);
-    page.append(child);
-    page
-}
-
 fn processing(ui: &Rc<Ui>, a: u8) -> gtk::Box {
     let panel = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6)
         .width_request(1000).hexpand(false).vexpand(true).css_classes(["fx-panel", "strip"]).build();
@@ -1333,7 +1316,7 @@ fn console_page(ui: &Rc<Ui>) -> gtk::Stack {
     let detail = gtk::Stack::builder().hhomogeneous(false).vhomogeneous(false).build();
     // Row minima plus headings stay below 760 px, leaving room for the band and banner at 900 px.
     let board = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(0).vexpand(true)
-        .margin_start(12).margin_end(12).build();
+        .margin_start(12).margin_end(12).margin_bottom(16).build();
     let mut rows = Vec::new();
     for label in ["INPUTS", "OUTPUTS", "MONITOR"] {
         let header = gtk::Box::builder().spacing(12).css_classes(["console-header"]).build();
@@ -1345,7 +1328,10 @@ fn console_page(ui: &Rc<Ui>) -> gtk::Stack {
             else if label == "OUTPUTS" { outputs_row(ui) }
             else { monitor_row(ui, &header) };
         if label == "INPUTS" {
-            header.append(&detail_button(&detail, "smartgain", "SmartGain"));
+            let button = gtk::Button::with_label("SmartGain");
+            let u = ui.clone();
+            button.connect_clicked(move |_| u.sg_panel.show_settings());
+            header.append(&button);
         }
         rows.push(content.clone());
         content.set_hexpand(true);
@@ -1359,23 +1345,39 @@ fn console_page(ui: &Rc<Ui>) -> gtk::Stack {
     *ui.console.borrow_mut() = Some(signalmap::Console::new(&detail, rows));
     detail.add_named(&scroll, Some("board"));
     let smartgain = smartgain_settings(ui);
-    let page = detail_page(&detail, "SmartGain", &smartgain);
-    detail.add_named(&page, Some("smartgain"));
+    ui.sg_panel.settings.append(&smartgain);
     detail.set_visible_child_name("board");
     detail
 }
 
 
-fn device_page(ui: &Rc<Ui>) -> adw::PreferencesPage {
+fn settings_page(ui: &Rc<Ui>) -> adw::PreferencesPage {
     let p = adw::PreferencesPage::new();
-    let g = group(&p, "Device");
+    let g = group(&p, "Settings");
     g.add(&ui.serial);
+    ui.serial.add_suffix(&ui.serial_reveal);
+    let u = ui.clone();
+    ui.serial_reveal.connect_toggled(move |button| {
+        let revealed = button.is_active();
+        if revealed { u.serial.set_subtitle(&u.serial_no.borrow()); }
+        else { u.serial.set_subtitle("Hidden"); }
+        u.serial.set_subtitle_selectable(revealed);
+        let label = if revealed { "Hide serial number" } else { "Show serial number" };
+        button.set_tooltip_text(Some(label));
+        button.update_property(&[gtk::accessible::Property::Label(label)]);
+        if revealed { button.add_css_class("serial-revealed"); }
+        else { button.remove_css_class("serial-revealed"); }
+        if let Some(icon) = button.child() { icon.queue_draw(); }
+    });
+    ui.serial_reveal.update_property(&[gtk::accessible::Property::Label("Show serial number")]);
+    let button = ui.serial_reveal.clone();
+    p.connect_unmap(move |_| button.set_active(false));
     g.add(&ui.firmware);
     combo(ui, &g, "Sample rate (via PipeWire, briefly interrupts audio)", Ctl::SampleRate, controls::SAMPLE_RATES);
     combo(ui, &g, "Clock source", Ctl::ClockSource, controls::CLOCK_SOURCES);
     info(ui, &g, "Optical clock", Ctl::DigitalLock, |v| if v.as_bool() { "Locked" } else { "No signal" }.to_owned());
     info(ui, &g, "Muted (volume knob press)", Ctl::GlobalMuteActive, |v| if v.as_bool() { "Yes" } else { "No" }.to_owned());
-    let g = group(&p, "Settings");
+    let g = group(&p, "Hardware");
     combo(ui, &g, "Optical input", Ctl::OpticalInMode, controls::OPTICAL_MODES);
     combo(ui, &g, "Front panel meters", Ctl::FrontMeterSource, controls::FRONT_METER_SOURCES);
     combo(ui, &g, "FN button", Ctl::FnAssign, controls::FN_ASSIGNMENTS);
@@ -1484,7 +1486,6 @@ fn build(app: &adw::Application) {
         .build();
     let root = gtk::Stack::new();
     let toasts = adw::ToastOverlay::new();
-    toasts.set_child(Some(&root));
     root.add_named(&status, Some("status"));
     root.add_named(&stack, Some("main"));
 
@@ -1541,7 +1542,9 @@ fn build(app: &adw::Application) {
         input_levels: RefCell::default(),
         demo: Cell::new(false),
         banner: adw::Banner::new("Read-only: changes are not sent to the device (set IDMIX_ENABLE_WRITES=1 to allow)"),
-        serial: adw::ActionRow::builder().use_markup(false).title("Serial number").subtitle_selectable(true).build(),
+        serial: adw::ActionRow::builder().use_markup(false).title("Serial number").subtitle("Hidden").build(),
+        serial_reveal: gtk::ToggleButton::builder().child(&navigation_icon("serial"))
+            .tooltip_text("Show serial number").valign(gtk::Align::Center).build(),
         firmware: adw::ActionRow::builder().use_markup(false).title("Firmware").build(),
     });
     let weak = Rc::downgrade(&ui);
@@ -1555,15 +1558,21 @@ fn build(app: &adw::Application) {
     sync_page(&ui);
     stack.add_titled_with_icon(&console_page(&ui), Some("console"), "Console", "audio-speakers-symbolic");
     stack.add_titled_with_icon(&signalmap::page(&ui, &stack), Some("map"), "Signal map", "network-workgroup-symbolic");
-    stack.add_titled_with_icon(widen(&device_page(&ui), 1000), Some("device"), "Device", "preferences-system-symbolic");
+    stack.add_titled_with_icon(widen(&settings_page(&ui), 1000), Some("settings"), "Settings", "preferences-system-symbolic");
+    let serial_reveal = ui.serial_reveal.clone();
+    stack.connect_visible_child_name_notify(move |stack| {
+        if stack.visible_child_name().as_deref() != Some("settings") {
+            serial_reveal.set_active(false);
+        }
+    });
 
-    tab_buttons(&stack, &switcher);
     let header = adw::HeaderBar::new();
     header.add_css_class("band");
     header.set_show_title(false);
     header.pack_start(&gtk::Label::builder().label("idmix").css_classes(["logo"]).build());
     header.pack_start(&switcher);
     header.pack_end(&ui.band_status);
+    tab_buttons(&stack, &switcher, &header);
     let view = adw::ToolbarView::new();
     view.add_top_bar(&header);
     ui.banner.set_revealed(!session::writes_enabled());
@@ -1576,9 +1585,16 @@ fn build(app: &adw::Application) {
     });
     ui.status.set_child(Some(&demo));
     let overlay = gtk::Overlay::new();
-    overlay.set_child(Some(&toasts));
+    view.set_content(Some(&root));
+    overlay.set_child(Some(&view));
     overlay.add_overlay(&ui.sg_panel.root);
-    view.set_content(Some(&overlay));
+    toasts.set_child(Some(&overlay));
+    let background = view.clone();
+    ui.sg_panel.root.connect_visible_notify(move |panel| {
+        background.set_sensitive(!panel.is_visible());
+        if panel.is_visible() { background.add_css_class("smartgain-background"); }
+        else { background.remove_css_class("smartgain-background"); }
+    });
     wire_smartgain_panel(&ui);
     let css = gtk::CssProvider::new();
     css.load_from_string(include_str!("style.css"));
@@ -1590,7 +1606,7 @@ fn build(app: &adw::Application) {
         .title("idmix")
         .default_width(1400)
         .default_height(940)
-        .content(&view)
+        .content(&toasts)
         .build();
     // Added, not set: setting css-classes would drop GTK's own window classes (background).
     window.add_css_class("idmix");
@@ -1603,17 +1619,71 @@ fn build(app: &adw::Application) {
     });
 }
 
+/// Theme-independent symbolic navigation, drawn at the output's native scale.
+fn navigation_icon(name: &str) -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::builder().content_width(16).content_height(16)
+        .valign(gtk::Align::Center).can_target(false).build();
+    let name = name.to_owned();
+    area.set_draw_func(move |area, cr, _, _| {
+        let color = area.color();
+        cr.set_source_rgba(color.red().into(), color.green().into(), color.blue().into(), color.alpha().into());
+        cr.set_line_width(1.5);
+        match name.as_str() {
+            "console" => {
+                for (x, y) in [(3.0, 5.0), (8.0, 11.0), (13.0, 7.0)] {
+                    cr.move_to(x, 1.0); cr.line_to(x, y - 2.0);
+                    cr.move_to(x, y + 2.0); cr.line_to(x, 15.0);
+                    cr.rectangle(x - 2.0, y - 2.0, 4.0, 4.0);
+                }
+            }
+            "serial" => {
+                cr.move_to(1.0, 8.0);
+                cr.curve_to(4.0, 2.0, 12.0, 2.0, 15.0, 8.0);
+                cr.curve_to(12.0, 14.0, 4.0, 14.0, 1.0, 8.0);
+                cr.move_to(10.0, 8.0);
+                cr.arc(8.0, 8.0, 2.0, 0.0, std::f64::consts::TAU);
+                if !area.parent().is_some_and(|p| p.has_css_class("serial-revealed")) {
+                    cr.move_to(2.0, 14.0); cr.line_to(14.0, 2.0);
+                }
+            }
+            "map" => {
+                cr.move_to(8.0, 5.0); cr.line_to(8.0, 8.0);
+                cr.move_to(3.0, 11.0); cr.line_to(3.0, 8.0);
+                cr.line_to(13.0, 8.0); cr.line_to(13.0, 11.0);
+                for (x, y) in [(6.0, 1.0), (1.0, 11.0), (11.0, 11.0)] {
+                    cr.rectangle(x, y, 4.0, 4.0);
+                }
+            }
+            _ => {
+                for i in 0..8 {
+                    let a = f64::from(i) * std::f64::consts::FRAC_PI_4;
+                    cr.move_to(8.0 + a.cos() * 5.0, 8.0 + a.sin() * 5.0);
+                    cr.line_to(8.0 + a.cos() * 7.5, 8.0 + a.sin() * 7.5);
+                }
+                cr.move_to(13.0, 8.0);
+                cr.arc(8.0, 8.0, 5.0, 0.0, std::f64::consts::TAU);
+                cr.move_to(10.0, 8.0);
+                cr.arc(8.0, 8.0, 2.0, 0.0, std::f64::consts::TAU);
+            }
+        }
+        let _ = cr.stroke();
+    });
+    area
+}
+
 /// Text tabs for the band: the current page gets the red dot.
-fn tab_buttons(stack: &adw::ViewStack, bar: &gtk::Box) {
+fn tab_buttons(stack: &adw::ViewStack, bar: &gtk::Box, header: &adw::HeaderBar) {
     let pages = stack.pages();
     let mut first: Option<gtk::ToggleButton> = None;
     let mut buttons = Vec::new();
     for i in 0..pages.n_items() {
         let Some(page) = pages.item(i).and_downcast::<adw::ViewStackPage>() else { continue };
         let (Some(name), Some(title)) = (page.name(), page.title()) else { continue };
+        if name == "settings" { continue; }
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 7);
         let dot = gtk::Box::builder().css_classes(["dot"]).valign(gtk::Align::Center).build();
         content.append(&dot);
+        content.append(&navigation_icon(&name));
         content.append(&gtk::Label::new(Some(&title)));
         let b = gtk::ToggleButton::builder().child(&content).tooltip_text(title.as_str()).build();
         b.set_group(first.as_ref());
@@ -1628,12 +1698,29 @@ fn tab_buttons(stack: &adw::ViewStack, bar: &gtk::Box) {
         bar.append(&b);
         buttons.push((name, b));
     }
+    let settings = gtk::ToggleButton::builder().child(&navigation_icon("settings"))
+        .tooltip_text("Settings").css_classes(["settings-button"]).build();
+    let previous = Rc::new(RefCell::new("console".to_owned()));
+    let (st, last) = (stack.clone(), previous.clone());
+    settings.connect_clicked(move |_| {
+        if st.visible_child_name().as_deref() == Some("settings") {
+            let name = last.borrow().clone();
+            st.set_visible_child_name(&name);
+        } else {
+            if let Some(name) = st.visible_child_name() { *last.borrow_mut() = name.to_string(); }
+            st.set_visible_child_name("settings");
+        }
+    });
+    settings.update_property(&[gtk::accessible::Property::Label("Settings")]);
+    header.pack_end(&settings);
     let sync = move |st: &adw::ViewStack| {
         let current = st.visible_child_name();
+        settings.set_active(current.as_deref() == Some("settings"));
+        if let Some(name) = current.as_deref().filter(|&n| n != "settings") {
+            *previous.borrow_mut() = name.to_owned();
+        }
         for (n, b) in &buttons {
-            if Some(n) == current.as_ref() {
-                b.set_active(true);
-            }
+            b.set_active(Some(n) == current.as_ref());
         }
     };
     sync(stack);

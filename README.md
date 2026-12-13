@@ -53,9 +53,9 @@ The simulated demo device, in the dark theme. No real device or personal setting
 
 ![Console with the inline EQ and compressor panel open](docs/screenshots/processing.png)
 
-**Device**
+**Settings**
 
-![Device page showing the simulated device and its settings](docs/screenshots/device.png)
+![Settings page showing the simulated device and its settings](docs/screenshots/device.png)
 
 ## What it does not do (yet)
 

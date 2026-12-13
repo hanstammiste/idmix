@@ -650,10 +650,11 @@ impl Mixer {
         with_pan: bool,
         with_link: bool,
     ) -> StripW {
-        let container = gtk::Box::builder().hexpand(true).build();
+        let container = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        container.set_hexpand(false);
         let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).width_request(92).hexpand(true).css_classes(["strip"]).build();
         // Only the strip is capped; inline Pre/FX panels keep their own widths.
-        container.append(&adw::Clamp::builder().maximum_size(150).tightening_threshold(150).hexpand(true).child(&root).build());
+        container.append(&adw::Clamp::builder().maximum_size(150).tightening_threshold(150).width_request(92).hexpand(false).child(&root).build());
         let name = gtk::Label::builder().css_classes(["name"]).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(12).build();
         let sub = gtk::Label::builder().css_classes(["sub"]).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(13).build();
         self.renamable(q, &name);
@@ -826,7 +827,7 @@ impl Mixer {
         });
         self.masters.borrow_mut().push((mix, f));
         root.append(&gtk::Box::builder().height_request(28).build());
-        board.append(&adw::Clamp::builder().maximum_size(150).tightening_threshold(150).hexpand(true).child(&root).build());
+        board.append(&adw::Clamp::builder().maximum_size(150).tightening_threshold(150).width_request(92).hexpand(false).child(&root).build());
     }
 
     /// Only the selected mix occupies the Console's inputs row.
@@ -858,6 +859,30 @@ impl Mixer {
             }
             // Keep the overflow scrollbar exposed, with its own space below the strips.
             let scroll = gtk::ScrolledWindow::builder().child(&board).overlay_scrolling(false).vscrollbar_policy(gtk::PolicyType::Never).hexpand(true).vexpand(true).height_request(288).propagate_natural_height(false).build();
+            // Size strips from the viewport, never from space left over after an inline panel.
+            let weak_board = board.downgrade();
+            scroll.add_tick_callback(move |scroll, _| {
+                let Some(board) = weak_board.upgrade() else { return gtk::glib::ControlFlow::Break };
+                let mut count = 0;
+                let mut child = board.first_child();
+                while let Some(container) = child {
+                    child = container.next_sibling();
+                    if container.is_visible() { count += 1; }
+                }
+                let width = (scroll.width() / count.max(1)).clamp(92, 150);
+                let mut child = board.first_child();
+                while let Some(container) = child {
+                    child = container.next_sibling();
+                    if !container.is_visible() { continue; }
+                    let strip = if container.is::<adw::Clamp>() { Some(container) } else { container.first_child() };
+                    if let Some(strip) = strip
+                        && strip.width_request() != width
+                    {
+                        strip.set_width_request(width);
+                    }
+                }
+                gtk::glib::ControlFlow::Continue
+            });
             crate::strip_controls::horizontal_scroll(&board, &scroll);
             crate::strip_controls::horizontal_scroll(wheel_host, &scroll);
             section.append(&scroll);

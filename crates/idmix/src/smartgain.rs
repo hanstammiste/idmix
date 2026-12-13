@@ -1,5 +1,5 @@
-//! Full-window Smartgain progress and results: countdown, measuring, then per-input results
-//! with Keep / Undo / Retry. Shown for runs started in idmix or with the iD2's SMART button.
+//! Modal SmartGain settings, countdown, measuring and per-input results with Keep / Undo / Retry.
+//! Runs started with the iD2's SMART button use the same overlay.
 
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
@@ -9,6 +9,7 @@ use gtk::glib;
 
 pub struct Panel {
     pub root: gtk::Box,
+    pub settings: gtk::Box,
     title: gtk::Label,
     big: gtk::Label,
     detail: gtk::Label,
@@ -25,15 +26,28 @@ pub struct Panel {
 impl Panel {
     pub fn new() -> Self {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 18);
-        // Opaque, so the controls underneath can't be touched mid-run.
-        root.add_css_class("background");
+        root.add_css_class("smartgain-scrim");
+        root.set_focusable(true);
         root.set_valign(gtk::Align::Fill);
         root.set_halign(gtk::Align::Fill);
         let inner = gtk::Box::new(gtk::Orientation::Vertical, 18);
         inner.set_valign(gtk::Align::Center);
         inner.set_vexpand(true);
-        inner.set_margin_start(24);
-        inner.set_margin_end(24);
+        inner.set_halign(gtk::Align::Center);
+        inner.set_width_request(760);
+        inner.set_margin_top(24);
+        inner.set_margin_bottom(24);
+        inner.add_css_class("smartgain-card");
+        let close = gtk::Button::builder().icon_name("window-close-symbolic")
+            .tooltip_text("Close SmartGain").halign(gtk::Align::End).build();
+        let weak = root.downgrade();
+        close.connect_clicked(move |_| {
+            if let Some(root) = weak.upgrade() { root.set_visible(false); }
+        });
+        inner.append(&close);
+        let settings = gtk::Box::builder().orientation(gtk::Orientation::Vertical)
+            .height_request(660).visible(false).build();
+        inner.append(&settings);
         let title = gtk::Label::new(Some("Smartgain"));
         title.add_css_class("title-1");
         let big = gtk::Label::new(None);
@@ -69,8 +83,37 @@ impl Panel {
             inner.append(w);
         }
         root.append(&inner);
+        let click = gtk::GestureClick::new();
+        let (weak, card) = (root.downgrade(), inner.downgrade());
+        click.connect_released(move |_, _, x, y| {
+            if let (Some(root), Some(card)) = (weak.upgrade(), card.upgrade())
+                && let Some(bounds) = card.compute_bounds(&root)
+                && !bounds.contains_point(&gtk::graphene::Point::new(x as f32, y as f32))
+            {
+                root.set_visible(false);
+            }
+        });
+        root.add_controller(click);
+        let keys = gtk::EventControllerKey::new();
+        let weak = root.downgrade();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk::gdk::Key::Escape {
+                if let Some(root) = weak.upgrade() { root.set_visible(false); }
+                glib::Propagation::Stop
+            } else { glib::Propagation::Proceed }
+        });
+        root.add_controller(keys);
         root.set_visible(false);
-        Self { root, title, big, detail, running, results, stop, keep, undo, retry_failed, retry_all, timer: RefCell::default() }
+        Self { root, settings, title, big, detail, running, results, stop, keep, undo, retry_failed, retry_all, timer: RefCell::default() }
+    }
+
+    pub fn show_settings(&self) {
+        self.settings.set_visible(true);
+        for widget in [self.title.upcast_ref::<gtk::Widget>(), self.big.upcast_ref(), self.detail.upcast_ref(), self.running.upcast_ref(), self.results.upcast_ref()] {
+            widget.set_visible(false);
+        }
+        self.root.set_visible(true);
+        self.root.grab_focus();
     }
 
     fn stop_timer(&self) {
@@ -83,10 +126,14 @@ impl Panel {
     pub fn run(&self, countdown_ms: i32, duration_ms: i32) {
         self.stop_timer();
         self.title.set_label("Smartgain");
+        self.settings.set_visible(false);
+        self.title.set_visible(true);
+        self.detail.set_visible(true);
         self.running.set_visible(true);
         self.results.set_visible(false);
         self.big.set_visible(true);
         self.root.set_visible(true);
+        self.root.grab_focus();
         let (c, d) = (f64::from(countdown_ms.max(0)) / 1000.0, f64::from(duration_ms.max(0)) / 1000.0);
         let start = Instant::now();
         let (big, detail) = (self.big.clone(), self.detail.clone());
@@ -112,6 +159,9 @@ impl Panel {
     pub fn results(&self, head: &str, lines: &str, any_failed: bool) {
         self.stop_timer();
         self.title.set_label(head);
+        self.settings.set_visible(false);
+        self.title.set_visible(true);
+        self.detail.set_visible(true);
         self.big.set_visible(false);
         self.detail.set_label(lines);
         self.running.set_visible(false);
