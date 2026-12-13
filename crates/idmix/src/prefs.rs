@@ -54,6 +54,19 @@ pub fn set_sync(p: SyncPref) {
     set("sync", p.key());
 }
 
+pub fn history_source() -> crate::level_history::Source {
+    let saved = get("history_source");
+    crate::level_history::Source::ALL.iter()
+        .find(|(_, key, _)| Some(*key) == saved.as_deref())
+        .map_or(crate::level_history::Source::default(), |(source, _, _)| *source)
+}
+
+pub fn set_history_source(source: crate::level_history::Source) {
+    if let Some((_, key, _)) = crate::level_history::Source::ALL.iter().find(|(value, _, _)| *value == source) {
+        set("history_source", key);
+    }
+}
+
 /// Seconds the 48V button must be held to switch phantom power on; 0 = a plain click.
 pub fn phantom_hold() -> f64 {
     get("phantom_hold").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).map_or(2.0, |v| v.clamp(0.0, 10.0))

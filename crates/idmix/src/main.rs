@@ -4,6 +4,7 @@ mod dynamics;
 mod eq;
 mod hpf;
 mod knob;
+mod level_history;
 mod meter;
 mod mixer;
 mod prefs;
@@ -80,6 +81,7 @@ struct Ui {
     bindings: RefCell<HashMap<Ctl, Vec<Binding>>>,
     /// Meter bars showing the loudest of meters `first..=last` of a group.
     meters: RefCell<Vec<(MeterGroup, usize, usize, meter::Meter)>>,
+    level_history: level_history::LevelHistory,
     /// Latest value of every control, for views that combine several (status, signal map).
     values: RefCell<std::collections::HashMap<Ctl, Value>>,
     band_status: gtk::Label,
@@ -182,6 +184,7 @@ impl Ui {
     fn apply(&self, e: Event) {
         match e {
             Event::Connected { serial, firmware, demo } => {
+                self.level_history.clear();
                 self.shown_at.set(None);
                 self.demo.set(demo);
                 if let Some(c) = self.status.child() {
@@ -204,6 +207,7 @@ impl Ui {
                 self.show_controls();
             }
             Event::Disconnected(why) => {
+                self.level_history.clear();
                 if let Some(c) = self.status.child() {
                     c.set_visible(true);
                 }
@@ -288,6 +292,7 @@ impl Ui {
                 self.updating.set(false);
             }
             Event::Meters { inputs, mixes, outputs } => {
+                self.level_history.sample(&mixes, &outputs);
                 self.input_levels.borrow_mut().clone_from(&inputs);
                 for (_, g) in self.comp_graphs.borrow().iter().filter(|(_, g)| g.is_mapped()) {
                     g.queue_draw();
@@ -1018,6 +1023,7 @@ fn monitor_row(ui: &Rc<Ui>, header: &gtk::Box) -> gtk::Box {
     }
     listening.append(&toggles);
     top.append(&listening);
+    top.append(&ui.level_history.card);
 
     let settings = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).width_request(440).build();
     let g = group_in(&settings, "Listening");
@@ -1501,6 +1507,7 @@ fn build(app: &adw::Application) {
         updating: Cell::new(false),
         bindings: RefCell::default(),
         meters: RefCell::default(),
+        level_history: level_history::LevelHistory::new(),
         mixer: mixer.clone(),
         console: RefCell::default(),
         eq: eq.clone(),

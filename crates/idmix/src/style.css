@@ -43,6 +43,8 @@ headerbar.band button.flat { color: #ffffff; }
 .hero-unit { font-size: 16px; font-weight: 500; margin-top: 10px; }
 .ticks { font-size: 11px; color: alpha(var(--window-fg-color), 0.55); }
 .small-label { font-size: 12px; font-weight: 700; }
+.level-history { padding-bottom: 1px; }
+.history-source > button { min-height: 20px; padding: 0 4px; font-size: 11px; }
 .dim-label-s { font-size: 11px; color: alpha(var(--window-fg-color), 0.6); }
 
 /* A value changed on the iD2 itself. */
