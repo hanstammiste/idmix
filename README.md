@@ -41,6 +41,22 @@ Demo mode runs against a simulated iD2 in memory: every control works and the me
 nothing is sent to any hardware, PipeWire or ALSA, and nothing is saved. Without a connected
 iD2, idmix also offers a "Try the demo" button.
 
+## Screenshots
+
+The simulated demo device, in the dark theme. No real device or personal settings are shown.
+
+**Console — Main mix**
+
+![Console with input strips, outputs and monitor controls](docs/screenshots/console.png)
+
+**Input processing — EQ and compressor**
+
+![Console with the inline EQ and compressor panel open](docs/screenshots/processing.png)
+
+**Device**
+
+![Device page showing the simulated device and its settings](docs/screenshots/device.png)
+
 ## What it does not do (yet)
 
 - Mixer (cue mixes, pan, sends) and reverb

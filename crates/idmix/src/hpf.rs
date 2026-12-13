@@ -22,7 +22,8 @@ pub fn freq_control(ui: &Rc<Ui>, a: u8) -> gtk::Widget {
     content.append(&gtk::Label::new(Some("High-pass cutoff")));
     let value = gtk::Label::new(None);
     content.append(&value);
-    let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 20f64.ln(), 250f64.ln(), 0.01);
+    let scale = crate::slider(20f64.ln(), 250f64.ln(), 0.01);
+    scale.set_round_digits(-1);
     scale.set_draw_value(false);
     scale.set_size_request(220, -1);
     content.append(&scale);

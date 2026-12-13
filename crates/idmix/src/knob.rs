@@ -133,13 +133,18 @@ impl Knob {
         });
         let key = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(&knob.inner);
+        let steps = crate::wheel::knob_steps(min, max, log);
         key.connect_key_pressed(move |_, key, _, state| {
-            let dx = match key {
-                gtk::gdk::Key::Left | gtk::gdk::Key::Down => -2.0,
-                gtk::gdk::Key::Right | gtk::gdk::Key::Up => 2.0,
+            let direction = match key {
+                gtk::gdk::Key::Left | gtk::gdk::Key::Down => -1.0,
+                gtk::gdk::Key::Right | gtk::gdk::Key::Up => 1.0,
                 _ => return gtk::glib::Propagation::Proceed,
             };
-            if let Some(k) = weak.upgrade() { k.change(k.range.dragged(k.value.get(), dx, state.contains(gtk::gdk::ModifierType::SHIFT_MASK))); }
+            if let Some(k) = weak.upgrade() {
+                let size = if state.contains(gtk::gdk::ModifierType::SHIFT_MASK) { 2 } else { 1 };
+                let step = k.wheel_kind.get().map_or(steps[size], |kind| kind.steps()[size]);
+                k.change(crate::wheel::knob_value(k.value.get(), direction, step, min, max));
+            }
             gtk::glib::Propagation::Stop
         });
         knob.inner.dial.add_controller(key);

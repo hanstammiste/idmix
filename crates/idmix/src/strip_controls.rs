@@ -4,6 +4,10 @@ pub fn drag_value(start: f64, delta: f64, travel: f64, lower: f64, upper: f64) -
     (start - delta / travel * (upper - lower)).clamp(lower, upper)
 }
 
+pub fn pointer_value(pointer: f64, top: f64, travel: f64, lower: f64, upper: f64) -> f64 {
+    drag_value(upper, pointer - top, travel, lower, upper)
+}
+
 fn row_scroll_delta(dx: f64, dy: f64, surface: bool) -> f64 {
     let delta = if dx != 0.0 { dx } else { dy };
     delta * if surface { 1.0 } else { 48.0 }
@@ -79,17 +83,17 @@ pub fn pan_view(scale: &gtk::Scale) -> gtk::Overlay {
 
 pub fn reverb(adjustment: &gtk::Adjustment) -> gtk::Box {
     let root = gtk::Box::builder().spacing(2).halign(gtk::Align::Center).build();
-    let knob = crate::knob::Knob::new("REV", 0.0, 100.0, 0.0, false, |v| {
-        format!("{} dB", crate::taper::text(crate::taper::db(v, 6.0), 1))
-    }).compact();
-    knob.set_value(adjustment.value());
+    let knob = crate::knob::Knob::new("REV", idmix_core::controls::FLOOR_DB, 6.0, idmix_core::controls::FLOOR_DB, false, |v| {
+        format!("{} dB", crate::taper::text(v, 1))
+    }).wheel_kind(crate::wheel::Kind::Mix).compact();
+    knob.set_value(crate::taper::db(adjustment.value(), 6.0));
     let weak = adjustment.downgrade();
     knob.connect_changed(move |v| {
-        if let Some(a) = weak.upgrade() { a.set_value(v); }
+        if let Some(a) = weak.upgrade() { a.set_value(crate::taper::pos(v, 6.0)); }
     });
     root.append(&knob.root);
     adjustment.connect_value_changed(move |a| {
-        if knob.value() != a.value() { knob.set_value(a.value()); }
+        knob.set_value(crate::taper::db(a.value(), 6.0));
     });
     root.append(&gtk::Label::builder().label("REV").css_classes(["sub"]).build());
     root
@@ -97,7 +101,7 @@ pub fn reverb(adjustment: &gtk::Adjustment) -> gtk::Box {
 
 #[cfg(test)]
 mod tests {
-    use super::{drag_value, row_scroll_delta};
+    use super::{drag_value, pointer_value, row_scroll_delta};
 
     #[test]
     fn row_wheel_maps_vertical_and_preserves_trackpad_horizontal_pixels() {
@@ -106,6 +110,15 @@ mod tests {
         assert_eq!(row_scroll_delta(2.5, 0.0, true), 2.5);
         assert_eq!(row_scroll_delta(0.0, -3.5, true), -3.5);
         assert_eq!(row_scroll_delta(4.0, 1.0, true), 4.0);
+    }
+
+    #[test]
+    fn pointer_tracks_cap_centre_and_clamps_outside_travel() {
+        assert_eq!(pointer_value(20.0, 20.0, 100.0, 0.0, 100.0), 100.0);
+        assert_eq!(pointer_value(57.0, 20.0, 100.0, 0.0, 100.0), 63.0);
+        assert_eq!(pointer_value(120.0, 20.0, 100.0, 0.0, 100.0), 0.0);
+        assert_eq!(pointer_value(-50.0, 20.0, 100.0, 0.0, 100.0), 100.0);
+        assert_eq!(pointer_value(200.0, 20.0, 100.0, 0.0, 100.0), 0.0);
     }
 
     #[test]

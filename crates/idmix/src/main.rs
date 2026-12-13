@@ -691,6 +691,7 @@ fn phantom(ui: &Rc<Ui>, a: u8) -> gtk::Button {
     press.set_propagation_phase(gtk::PropagationPhase::Capture);
     let (u, o, t, h, l, f, ar) = (ui.clone(), on.clone(), timer.clone(), held.clone(), label.clone(), fill.clone(), area.clone());
     press.connect_pressed(move |_, _, _, _| {
+        h.set(false);
         let secs = prefs::phantom_hold();
         if o.get() || secs <= 0.0 {
             return;
@@ -726,8 +727,12 @@ fn phantom(ui: &Rc<Ui>, a: u8) -> gtk::Button {
     };
     let c = cancel.clone();
     press.connect_released(move |_, _, _, _| c());
-    press.connect_cancel(move |_, _| cancel());
+    let c = cancel.clone();
+    press.connect_cancel(move |_, _| c());
     button.add_controller(press);
+    let motion = gtk::EventControllerMotion::new();
+    motion.connect_leave(move |_| cancel());
+    button.add_controller(motion);
 
     let (u, o, l) = (ui.clone(), on.clone(), label.clone());
     button.connect_clicked(move |_| {
@@ -839,12 +844,16 @@ pub(crate) fn slider(min: f64, max: f64, step: f64) -> gtk::Scale {
     drag.connect_drag_begin(move |g, _, y| {
         let Some(s) = weak.upgrade() else { return };
         value.set(None);
-        if !s.has_css_class("fader") || gtk::Settings::default().is_some_and(|settings| settings.property::<bool>("gtk-primary-button-warps-slider")) {
-            return;
-        }
+        if !s.has_css_class("fader") { return; }
         let (top, bottom) = s.slider_range();
-        let centre = f64::from(top + bottom) / 2.0;
-        if (y - centre).abs() <= if s.has_css_class("small") { 10.0 } else { 13.0 } {
+        let rect = s.range_rect();
+        // Half-cap CSS margins make the trough ends the cap-centre limits.
+        let travel = f64::from(rect.height()).max(1.0);
+        if gtk::Settings::default().is_some_and(|settings| settings.property::<bool>("gtk-primary-button-warps-slider")) {
+            let adj = s.adjustment();
+            s.set_value(strip_controls::pointer_value(y, f64::from(rect.y()), travel, adj.lower(), adj.upper()));
+            value.set(Some(s.value()));
+        } else if (f64::from(top)..=f64::from(bottom)).contains(&y) {
             value.set(Some(s.value()));
         }
         s.grab_focus();
@@ -860,16 +869,12 @@ pub(crate) fn slider(min: f64, max: f64, step: f64) -> gtk::Scale {
         }
     });
     s.add_controller(drag);
-    let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
-    wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
-    wheel.connect_scroll(|c, _, dy| {
-        if let Some(sw) = c.widget().and_then(|w| w.ancestor(gtk::ScrolledWindow::static_type())).and_downcast::<gtk::ScrolledWindow>() {
-            let adj = sw.vadjustment();
-            adj.set_value(adj.value() + dy * adj.step_increment().max(50.0));
+    let controllers = s.observe_controllers();
+    for i in 0..controllers.n_items() {
+        if let Some(c) = controllers.item(i).and_downcast::<gtk::EventControllerScroll>() {
+            c.set_propagation_phase(gtk::PropagationPhase::None);
         }
-        glib::Propagation::Stop
-    });
-    s.add_controller(wheel);
+    }
     s
 }
 

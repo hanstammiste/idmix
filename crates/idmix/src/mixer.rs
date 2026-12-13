@@ -529,6 +529,7 @@ impl Mixer {
     fn set_link(&self, q: usize, on: bool) {
         self.state.borrow_mut().linked[q] = on;
         if on {
+            let had_solo = self.state.borrow().solo.iter().any(|&v| v);
             // Stereo: left member hard left, right member hard right, sharing level and mute.
             for mix in 0..MIXES {
                 {
@@ -541,6 +542,11 @@ impl Mixer {
                 }
                 self.write_input(mix, 2 * q);
                 self.write_input(mix, 2 * q + 1);
+            }
+            if had_solo != self.state.borrow().solo.iter().any(|&v| v) {
+                for input in 0..INPUTS {
+                    if input / 2 != q { self.write_input(MAIN, input); }
+                }
             }
             if 2 * q < REVERB_INPUTS {
                 // The reverb sends follow the new pans; a linked pair shares one send level.
@@ -834,7 +840,7 @@ impl Mixer {
                 all_pairs.push(pairs);
             }
             // Keep the overflow scrollbar exposed, with its own space below the strips.
-            let scroll = gtk::ScrolledWindow::builder().child(&board).overlay_scrolling(false).vscrollbar_policy(gtk::PolicyType::Never).hexpand(true).vexpand(true).propagate_natural_height(true).build();
+            let scroll = gtk::ScrolledWindow::builder().child(&board).overlay_scrolling(false).vscrollbar_policy(gtk::PolicyType::Never).hexpand(true).vexpand(true).height_request(360).propagate_natural_height(true).build();
             crate::strip_controls::horizontal_scroll(&board, &scroll);
             crate::strip_controls::horizontal_scroll(wheel_host, &scroll);
             section.append(&scroll);
@@ -886,6 +892,23 @@ mod tests {
         let mut back = state();
         back.read_text(&s.to_text());
         assert!(back.strips == s.strips && back.solo == s.solo && back.linked == s.linked && back.names == s.names);
+    }
+
+    #[test]
+    fn linking_away_the_last_solo_restores_other_main_inputs() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mixer = Mixer {
+            tx, state: RefCell::new(state()), coeffs: RefCell::default(), recent: RefCell::default(),
+            pairs: RefCell::default(), reverb_rows: RefCell::default(), masters: RefCell::default(),
+            updating: Cell::new(false), optical: Cell::new(8), file: RefCell::default(),
+            dirty: Cell::new(false), link_changed: RefCell::default(),
+        };
+        mixer.state.borrow_mut().solo[3] = true;
+        mixer.state.borrow_mut().strips[MAIN][0] = Strip { level: -6.0, pan: -64.0, muted: false };
+        mixer.set_link(1, true);
+        assert!(rx.try_iter().any(|cmd| matches!(cmd,
+            Cmd::Set(Ctl::Send { mix: 0, input: 0, right: false }, Value::Real(db)) if db == -6.0)));
+        assert!(!mixer.state.borrow().solo.iter().any(|&v| v));
     }
 
     #[test]

@@ -54,10 +54,10 @@ fn connect(widget: &impl IsA<gtk::Widget>, target: Target, change: impl Fn(f64, 
 }
 
 /// Natural units: 1 for dB, Hz, ms, degrees and percentage-position knobs;
-/// 0.01 for normalised values and small logarithmic ratios (Q).
+/// 0.01 for normalised values, 0.05 for small logarithmic ratios (Q).
 /// Large/Medium round range/20 and range/50 up to a clean 1/2/5 decade.
-fn knob_steps(min: f64, max: f64, log: bool) -> [f64; 3] {
-    let unit: f64 = if max - min <= 1.0 || (log && max <= 20.0) { 0.01 } else { 1.0 };
+pub(crate) fn knob_steps(min: f64, max: f64, log: bool) -> [f64; 3] {
+    let unit: f64 = if max - min <= 1.0 { 0.01 } else if log && max <= 20.0 { 0.05 } else { 1.0 };
     let clean = |divisor: f64| {
         let raw = ((max - min) / divisor).max(unit);
         let decade = 10.0_f64.powf(raw.log10().floor());
@@ -148,7 +148,7 @@ mod tests {
         assert_eq!(knob_steps(0.0, 1.0, false), [0.05, 0.02, 0.01]);
         assert_eq!(knob_steps(-12.0, 12.0, false), [2.0, 1.0, 1.0]);
         assert_eq!(knob_steps(20.0, 20000.0, true), [1000.0, 500.0, 1.0]);
-        assert_eq!(knob_steps(0.5, 12.0, true), [1.0, 0.5, 0.01]);
+        assert_eq!(knob_steps(0.5, 12.0, true), [1.0, 0.5, 0.05]);
         assert_eq!(knob_value(2.4, 1.0, 1.0, 0.0, 15.0), 3.0);
         assert_eq!(knob_value(14.9, 1.0, 1.0, 0.0, 15.0), 15.0);
         assert_eq!(knob_value(20.0, -1.0, 1.0, 20.0, 20000.0), 20.0);

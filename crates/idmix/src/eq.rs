@@ -595,7 +595,7 @@ impl Eq {
             let b = &mut bands[input][n];
             match field {
                 0 => b.freq = value.clamp(20.0, 20000.0).round(),
-                1 if has_gain(b.kind) => b.gain_db = (value.clamp(-GAIN_DB, GAIN_DB) * 2.0).round() / 2.0,
+                1 if has_gain(b.kind) => b.gain_db = (value.clamp(-GAIN_DB, GAIN_DB) * 10.0).round() / 10.0,
                 2 => b.q = round_q(value),
                 _ => return,
             }
@@ -606,7 +606,7 @@ impl Eq {
         let b = self.bands.borrow()[input][self.selected[input].get()];
         let value = match field {
             0 => b.freq * 2f64.powf(direction / if fine { 120.0 } else { 12.0 }),
-            1 => b.gain_db + direction * 0.5,
+            1 => b.gain_db + direction * if fine { 0.1 } else { 0.5 },
             _ => b.q + direction * if fine { 0.05 } else { 0.1 },
         };
         self.set_value(input, field, value);
@@ -1044,8 +1044,33 @@ mod tests {
         assert_eq!(parse_value("1.2k"), Some(1200.0));
         assert_eq!(parse_value(" 250 "), Some(250.0));
         assert_eq!(parse_value("3.5"), Some(3.5));
+        assert_eq!(parse_value("-6"), Some(-6.0));
         for invalid in ["NaN", "inf", "-inf", "1e999", "", "1.2kk"] { assert_eq!(parse_value(invalid), None); }
     }
+    #[test]
+    fn q_fine_wheel_survives_editor_quantisation() {
+        let eq = eq();
+        eq.selected[0].set(1);
+        let step = crate::wheel::knob_steps(0.5, 12.0, true)[2];
+        let value = crate::wheel::knob_value(2.0, 1.0, step, 0.5, 12.0);
+        eq.set_value(0, 2, value);
+        assert_eq!(eq.bands.borrow()[0][1].q, 2.05);
+    }
+
+    #[test]
+    fn gain_editor_keeps_fine_drag_and_typed_tenths() {
+        let eq = eq();
+        eq.selected[0].set(1);
+        eq.set_value(0, 1, 0.1);
+        assert_eq!(eq.bands.borrow()[0][1].gain_db, 0.1);
+        eq.set_value(0, 1, -6.3);
+        assert_eq!(eq.bands.borrow()[0][1].gain_db, -6.3);
+        eq.step_value(0, 1, 1.0, true);
+        assert_eq!(eq.bands.borrow()[0][1].gain_db, -6.2);
+        eq.step_value(0, 1, -1.0, false);
+        assert_eq!(eq.bands.borrow()[0][1].gain_db, -6.7);
+    }
+
     #[test]
     fn graph_coordinates_round_trip_and_hit_nearest_node() {
         for range in [3.0, 6.0, 12.0] {
