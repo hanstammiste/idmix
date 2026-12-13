@@ -55,7 +55,12 @@
   (GitHub issue 1), untested on the device. Maybe later: piano strip under the graph.
 - Other MK3 models (iD1, iD2+, iD4, iD8…): a per-model device table (USB IDs, channel counts,
   features) from the research; label them untested.
-- Design review (impeccable finish reviewer) after Stelf's feedback; then README screenshots.
+- Design review (impeccable finish reviewer) after Stelf's feedback. README has demo screenshots
+  (`docs/screenshots/`); retake them after big layout changes.
+- Real-mouse checklist (code-reviewed and driven by synthetic signals only): click on a fader cap edge
+  with click-to-jump on/off; double-click vs drag on knobs and EQ nodes; Shift pressed mid-drag;
+  right-click menu on an EQ node; wheel gating with the key held/not held (the row should scroll
+  instead); releasing the 48V hold outside its button.
 - Display note: the author's 4K screen runs at 1.25 scaling (3072×1728 logical); check layouts there.
 
 ## Goal: parity with iD Control, clean-room
