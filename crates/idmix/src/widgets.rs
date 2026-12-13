@@ -99,6 +99,10 @@ pub(crate) fn slider(min: f64, max: f64, step: f64) -> gtk::Scale {
         let Some(s) = weak.upgrade() else { return };
         value.set(None);
         if !s.has_css_class("fader") { return; }
+        if g.current_event_state().contains(gtk::gdk::ModifierType::ALT_MASK) {
+            g.set_state(gtk::EventSequenceState::Claimed);
+            return;
+        }
         let (top, bottom) = s.slider_range();
         let rect = s.range_rect();
         // Half-cap CSS margins make the trough ends the cap-centre limits.
@@ -115,7 +119,8 @@ pub(crate) fn slider(min: f64, max: f64, step: f64) -> gtk::Scale {
         g.set_state(gtk::EventSequenceState::Claimed);
     });
     let weak = s.downgrade();
-    drag.connect_drag_update(move |_, _, dy| {
+    drag.connect_drag_update(move |g, _, dy| {
+        if g.current_event_state().contains(gtk::gdk::ModifierType::ALT_MASK) { return; }
         if let (Some(s), Some(value)) = (weak.upgrade(), start.get()) {
             let adj = s.adjustment();
             let travel = f64::from(s.range_rect().height()).max(1.0);
@@ -130,6 +135,43 @@ pub(crate) fn slider(min: f64, max: f64, step: f64) -> gtk::Scale {
         }
     }
     s
+}
+
+/// A completed double-click only: GTK still emits `released` after movement stops a click.
+pub(crate) fn reset_click(alt_only: bool, reset: impl Fn() + 'static) -> gtk::GestureClick {
+    let click = gtk::GestureClick::new();
+    click.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let armed = Rc::new(Cell::new(false));
+    let state = armed.clone();
+    click.connect_pressed(move |g, count, _, _| {
+        state.set(count == 2 && (!alt_only || g.current_event_state().contains(gtk::gdk::ModifierType::ALT_MASK)));
+    });
+    let state = armed.clone();
+    click.connect_stopped(move |_| state.set(false));
+    click.connect_released(move |g, count, _, _| {
+        if armed.replace(false) && count == 2
+            && (!alt_only || g.current_event_state().contains(gtk::gdk::ModifierType::ALT_MASK)) {
+                reset();
+            }
+    });
+    click
+}
+
+/// Reset on the second release, never on a press that could start a desktop window drag.
+pub(crate) fn fader_reset(scale: &gtk::Scale, default: f64) {
+    let weak = scale.downgrade();
+    let click = reset_click(true, move || {
+        if let Some(s) = weak.upgrade() { s.set_value(default); }
+    });
+    scale.add_controller(click.clone());
+    let controllers = scale.observe_controllers();
+    for i in 0..controllers.n_items() {
+        // Pair only with our capture-phase drag, not GtkRange's native bubble-phase drag.
+        if let Some(drag) = controllers.item(i).and_downcast::<gtk::GestureDrag>()
+            && drag.propagation_phase() == gtk::PropagationPhase::Capture {
+                click.group_with(&drag);
+            }
+    }
 }
 
 pub(crate) fn meter_widget(ui: &Ui, which: MeterGroup, first: usize, last: usize, o: gtk::Orientation) -> gtk::DrawingArea {

@@ -467,7 +467,7 @@ fn channel_panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
     trim.root.set_tooltip_text(Some("Adds 0–15 dB of digital gain after the preamp; it reduces headroom and can clip. Hiding Trim does not reset its value."));
     trim.root.set_visible(false);
     let show_trim = gtk::CheckButton::with_label("Show trim");
-    show_trim.set_tooltip_text(Some("Reveal digital preamp trim. Adds gain, not analogue recording headroom; hiding it keeps the current value."));
+    show_trim.set_tooltip_text(Some("Gain raises the analogue signal before conversion. Trim adds digital gain afterwards, so it cannot recover a clipped recording. Headroom is the space left before clipping: extra gain or trim uses it up. Hiding Trim keeps its current value."));
     let trim_root = trim.root.clone();
     show_trim.connect_toggled(move |button| trim_root.set_visible(button.is_active()));
     input.append(&show_trim);
