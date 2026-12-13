@@ -187,12 +187,14 @@ impl Ui {
                     self.banner.set_revealed(true);
                 }
                 self.serial.set_subtitle(&serial);
+                if !demo { self.eq.attach(&serial); }
                 *self.serial_no.borrow_mut() = serial;
                 self.firmware.set_subtitle(&firmware);
                 self.status.set_title("Reading the iD2…");
                 self.status.set_description(None);
             }
             Event::Ready => {
+                if self.demo.get() { self.eq.sync(SyncChoice::FromDevice); }
                 self.attach_saved();
                 self.show_controls();
             }
@@ -214,6 +216,7 @@ impl Ui {
                 self.root.set_visible_child_name("status");
                 self.switcher.set_visible(false);
             }
+            Event::DspState { input, slot, band } => self.eq.receive(input, slot, band),
             Event::Value(ctl @ (Ctl::Send { .. } | Ctl::MixMaster(_)), v) => self.mixer.on_value(ctl, v.as_f64()),
             Event::Value(ctl, v) => {
                 self.values.borrow_mut().insert(ctl, v);
@@ -294,11 +297,18 @@ impl Ui {
                     bar.set_db(db);
                 }
             }
-            Event::SyncNeeded { differences } => match prefs::sync() {
-                prefs::SyncPref::KeepDevice => self.choose(SyncChoice::FromDevice),
-                prefs::SyncPref::RestoreSaved if session::writes_enabled() => self.choose(SyncChoice::ToDevice),
-                _ => self.ask_sync(&differences),
-            },
+            Event::SyncNeeded { mut differences } => {
+                differences.extend(self.eq.differences());
+                if differences.is_empty() {
+                    self.choose(SyncChoice::FromDevice);
+                } else {
+                    match prefs::sync() {
+                        prefs::SyncPref::KeepDevice => self.choose(SyncChoice::FromDevice),
+                        prefs::SyncPref::RestoreSaved if session::writes_enabled() => self.choose(SyncChoice::ToDevice),
+                        _ => self.ask_sync(&differences),
+                    }
+                }
+            }
             Event::Synced(msg) => {
                 self.attach_saved();
                 self.show_controls();
@@ -405,10 +415,9 @@ impl Ui {
     fn attach_saved(&self) {
         if !self.demo.get() {
             self.mixer.attach(&self.serial_no.borrow());
-            self.eq.attach(&self.serial_no.borrow());
         }
         for pair in 1..=4 {
-            self.link_processing(pair, self.mixer.linked(pair));
+            self.eq.restore_link(pair, self.mixer.linked(pair));
         }
     }
 
@@ -464,6 +473,7 @@ impl Ui {
     }
 
     fn choose(&self, choice: SyncChoice) {
+        self.eq.sync(choice);
         self.status.set_title("Syncing…");
         self.status.set_description(None);
         self.root.set_visible_child_name("status");
@@ -472,18 +482,14 @@ impl Ui {
 
     /// Shows the in-window sync prompt; the controls stay hidden until a choice is made.
     fn ask_sync(&self, differences: &[String]) {
-        const SHOWN: usize = 8;
         let n = differences.len();
         let mut body = format!(
             "{n} setting{} differ{} between the iD2 and idmix's saved settings:\n\n",
             if n == 1 { "" } else { "s" },
             if n == 1 { "s" } else { "" }
         );
-        for d in differences.iter().take(SHOWN) {
+        for d in differences {
             body += &format!("• {d}\n");
-        }
-        if n > SHOWN {
-            body += &format!("• …and {} more\n", n - SHOWN);
         }
         body += "\nMonitor, output and headphone levels and 48V phantom power are never synced.";
         self.sync_page.set_description(Some(&body));

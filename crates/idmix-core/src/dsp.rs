@@ -102,6 +102,46 @@ pub fn record(band: &Band) -> [u8; 8] {
     bytes
 }
 
+/// Decodes a parameter record. Unknown types, unused slots and invalid active filters are ignored.
+pub fn parse_record(bytes: &[u8]) -> Option<Band> {
+    let bytes: &[u8; 8] = bytes.try_into().ok()?;
+    let kind = match u16::from_le_bytes([bytes[0], bytes[1]]) {
+        1 => FilterType::LowPass2,
+        3 => FilterType::HighPass2,
+        5 => FilterType::LowShelf2,
+        7 => FilterType::HighShelf2,
+        8 => FilterType::Parametric,
+        11 => FilterType::Bypass,
+        12 => FilterType::AllPass1,
+        13 => FilterType::AllPass2,
+        14 => FilterType::Mute,
+        _ => return None,
+    };
+    let band = Band {
+        kind,
+        freq: f64::from(u16::from_le_bytes([bytes[2], bytes[3]])),
+        gain_db: f64::from(i16::from_le_bytes([bytes[4], bytes[5]])) / 256.0,
+        q: f64::from(u16::from_le_bytes([bytes[6], bytes[7]])) / 256.0,
+    };
+    if !matches!(kind, FilterType::Bypass | FilterType::Mute)
+        && (band.freq <= 0.0 || band.freq >= 22050.0 || band.q <= 0.0)
+    {
+        return None;
+    }
+    Some(band)
+}
+
+/// Reverses the phase record's rounded frequency to the corresponding knob position.
+pub fn apf_phase(band: &Band) -> Option<f64> {
+    if !matches!(band.kind, FilterType::AllPass1 | FilterType::AllPass2) || band.freq <= 0.0 {
+        return None;
+    }
+    let resistance = apf_frequency(band.kind, 1.0) / band.freq;
+    let taper = 1.0 - (resistance - 1000.0) / 100000.0;
+    let x = if taper <= 0.85 { taper / 1.7 } else { (taper - 0.85) / 0.3 + 0.5 };
+    Some((180.0 * x).clamp(0.0, 180.0))
+}
+
 /// Encodes six signed coefficients with 30 fractional bits, saturating before truncation.
 /// Only the output mix (first three values) receives the slot-specific scale.
 pub fn payload(slot: u8, fs: u32, coeffs: [f64; 6], first_three_scale: f64) -> [u8; 32] {
@@ -128,7 +168,6 @@ pub fn hpf_payloads(freq: f64) -> Vec<[u8; 32]> {
 /// Generates the four user-EQ banks. Slots 4..=7 exclude the dedicated HPF/APF.
 pub fn user_band_payloads(slot: u8, band: &Band, bypass: bool) -> Vec<[u8; 32]> {
     assert!((4..=7).contains(&slot));
-    assert!(band.kind != FilterType::AllPass1);
     PREAMP_RATES[..4].iter().map(|&fs| {
         let coeffs = if bypass { BYPASS } else { svf(band, f64::from(fs)) };
         payload(slot, fs, coeffs, 0.5)
@@ -270,6 +309,34 @@ mod tests {
                 close(magnitude(c, freq, fs), 1.0);
             }
         }
+    }
+
+    #[test]
+    fn records_decode_device_vectors_and_reject_unknown_slots() {
+        for bytes in [
+            [3, 0, 126, 0, 0, 0, 181, 0],
+            [11, 0, 196, 1, 0, 0, 128, 0],
+            [3, 0, 70, 0, 128, 254, 141, 0],
+            [8, 0, 224, 1, 128, 0, 38, 1],
+            [8, 0, 183, 10, 0, 0, 128, 1],
+            [7, 0, 197, 41, 0, 0, 181, 0],
+        ] {
+            assert_eq!(record(&parse_record(&bytes).unwrap()), bytes);
+        }
+        let band = parse_record(&[3, 0, 70, 0, 128, 254, 141, 0]).unwrap();
+        assert_eq!((band.freq, band.gain_db, band.q), (70.0, -1.5, 141.0 / 256.0));
+        assert_eq!(parse_record(&[11, 0, 0, 0, 0, 0, 0, 0]).unwrap().kind, FilterType::Bypass);
+        for bytes in [[255; 8], [0; 8], [99, 0, 100, 0, 0, 0, 128, 0], [3, 1, 100, 0, 0, 0, 128, 0]] {
+            assert!(parse_record(&bytes).is_none());
+        }
+        assert!(parse_record(&[3; 7]).is_none());
+        for kind in [FilterType::AllPass1, FilterType::AllPass2] {
+            for phase in [0.0, 45.0, 90.0, 135.0, 180.0] {
+                let b = parse_record(&apf_record(kind, phase)).unwrap();
+                assert!((apf_phase(&b).unwrap() - phase).abs() <= 1.0);
+            }
+        }
+        assert!(apf_phase(&parse_record(&apf_record(FilterType::Bypass, 90.0)).unwrap()).is_none());
     }
 
     #[test]

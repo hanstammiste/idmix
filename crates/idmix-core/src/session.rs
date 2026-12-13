@@ -24,6 +24,8 @@ pub enum Event {
     /// Device missing or lost; the string says why.
     Disconnected(String),
     Value(Ctl, Value),
+    /// Device parameter records; slots 4..=7 are EQ, slot 1 is mic variable phase.
+    DspState { input: u8, slot: u8, band: crate::dsp::Band },
     /// Levels in dBFS.
     Meters { inputs: Vec<f64>, mixes: Vec<f64>, outputs: Vec<f64> },
     /// The saved settings differ from the device's. Nothing is saved or written until
@@ -173,24 +175,27 @@ impl<'a> Conn<'a> {
         for ctl in Ctl::all() {
             conn.read(ctl)?;
         }
+        for input in 0..crate::controls::INPUTS {
+            for slot in 4..=7 {
+                conn.read_dsp(input, slot)?;
+            }
+            if input < crate::controls::MIC_INPUTS {
+                conn.read_dsp(input, 1)?;
+            }
+        }
         if demo {
             emit(Event::Ready);
         } else {
             conn.check_saved();
         }
-        if conn.writes {
-            for a in 0..crate::controls::MIC_INPUTS {
-                if conn.values.get(&Ctl::Hpf(a)).is_some_and(|raw| raw.first() == Some(&1)) {
-                    conn.write_hpf(a, conn.hpf_freq(a))?;
-                }
-            }
-        }
         Ok(conn)
     }
 
     fn read(&mut self, ctl: Ctl) -> Res<()> {
-        let raw = if let Ctl::HpfFreq(a) = ctl {
-            ctl.kind().encode(Value::Int(self.hpf_freq(a)))
+        let raw = if let Ctl::HpfFreq(_) = ctl {
+            let bytes = self.dev.get(ctl.param(), 8)?;
+            let Some(band) = crate::dsp::parse_record(&bytes) else { return Ok(()) };
+            ctl.kind().encode(Value::Int(band.freq as i32))
         } else {
             self.dev.get(ctl.param(), ctl.kind().size())?
         };
@@ -200,6 +205,13 @@ impl<'a> Conn<'a> {
                 self.dirty = true;
             }
             self.values.insert(ctl, raw);
+        }
+        Ok(())
+    }
+
+    fn read_dsp(&self, input: u8, slot: u8) -> Res<()> {
+        if let Some(band) = crate::dsp::parse_record(&self.dev.get(Param::new(7, input, slot + 6), 8)?) {
+            (self.emit)(Event::DspState { input, slot, band });
         }
         Ok(())
     }
@@ -217,17 +229,13 @@ impl<'a> Conn<'a> {
             if a >= crate::controls::MIC_INPUTS {
                 return Ok(());
             }
-            let freq = v.as_int().clamp(20, 250);
-            if self.values.get(&Ctl::Hpf(a)).is_some_and(|raw| raw.first() == Some(&1)) {
-                self.write_hpf(a, freq)?;
-            }
+            let freq = v.as_int();
+            // Readback can exceed the editable range; don't silently replace it during restore.
+            if !(20..=250).contains(&freq) { return self.read(ctl); }
+            self.write_hpf(a, freq)?;
             self.values.insert(ctl, ctl.kind().encode(Value::Int(freq)));
             self.dirty = true;
             return self.read(ctl);
-        }
-        if let (Ctl::Hpf(a), true) = (ctl, v.as_bool()) {
-            // The filter's coefficients aren't readable and may be unset: upload them first.
-            self.write_hpf(a, self.hpf_freq(a))?;
         }
         self.dev.set(ctl.param(), &ctl.kind().encode(v))?;
         // Re-read so everyone sees what the device actually holds.
@@ -238,6 +246,7 @@ impl<'a> Conn<'a> {
         Ok(())
     }
 
+    #[cfg(test)]
     fn hpf_freq(&self, input: u8) -> i32 {
         let ctl = Ctl::HpfFreq(input);
         self.values.get(&ctl).and_then(|raw| ctl.kind().decode(raw))
@@ -256,18 +265,6 @@ impl<'a> Conn<'a> {
             self.dev.upload_coeffs(Param::new(7, input, 0x1d), &payload)?;
         }
         Ok(())
-    }
-
-    fn restore_hpf(&mut self, saved: &Snapshot) {
-        for a in 0..crate::controls::MIC_INPUTS {
-            let ctl = Ctl::HpfFreq(a);
-            if let Some(v) = saved.get(&ctl.param()).and_then(|raw| ctl.kind().decode(raw))
-                && (20..=250).contains(&v.as_int())
-            {
-                self.values.insert(ctl, ctl.kind().encode(v));
-                (self.emit)(Event::Value(ctl, v));
-            }
-        }
     }
 
     /// The clock selector is a UAC class control owned by snd-usb-audio, which exposes it as an
@@ -353,10 +350,15 @@ impl<'a> Conn<'a> {
         let mut out: Vec<(Ctl, Value)> = self
             .values
             .iter()
-            .filter(|(ctl, _)| ctl.syncable() && !matches!(ctl, Ctl::HpfFreq(_)))
+            .filter(|(ctl, _)| ctl.syncable())
             .filter_map(|(&ctl, raw)| {
                 let k = ctl.kind();
-                let want = k.decode(saved.get(&ctl.param())?)?;
+                let bytes = saved.get(&ctl.param())?;
+                let want = if matches!(ctl, Ctl::HpfFreq(_)) {
+                    Value::Int(crate::dsp::parse_record(bytes)?.freq as i32)
+                } else {
+                    k.decode(bytes)?
+                };
                 (k.decode(raw) != Some(want)).then_some((ctl, want))
             })
             .collect();
@@ -369,25 +371,23 @@ impl<'a> Conn<'a> {
             return;
         }
         match state::load(&self.serial) {
-            None => {
-                // First run with this device: adopt its settings.
-                self.persist = Persist::Save;
-                self.save();
-                (self.emit)(Event::Ready);
-            }
+            None => (self.emit)(Event::SyncNeeded { differences: Vec::new() }),
             Some(saved) => {
-                // There is no device value to compare or adopt for the host-only cutoff.
-                self.restore_hpf(&saved);
                 if let Err(e) = self.recall_volume(&saved) {
                     eprintln!("idmix: volume recall failed: {e}");
                 }
                 let diff = self.differences(&saved);
-                if diff.is_empty() {
-                    self.persist = Persist::Save;
-                    (self.emit)(Event::Ready);
-                } else {
-                    (self.emit)(Event::SyncNeeded { differences: diff.iter().map(|(c, _)| c.label()).collect() });
-                }
+                // The UI adds EQ differences before choosing the existing sync direction.
+                let differences = diff.iter().map(|(c, want)| {
+                    let actual = self.values.get(c).and_then(|raw| c.kind().decode(raw)).unwrap();
+                    let show = |v: Value| match v {
+                        Value::Bool(v) => if v { "on".to_owned() } else { "off".to_owned() },
+                        Value::Int(v) => v.to_string(),
+                        Value::Real(v) => format!("{v:.2}"),
+                    };
+                    format!("{}: {} vs saved {}", c.label(), show(actual), show(*want))
+                }).collect();
+                (self.emit)(Event::SyncNeeded { differences });
             }
         }
     }
@@ -423,7 +423,15 @@ impl<'a> Conn<'a> {
             .values
             .iter()
             .filter(|(c, _)| c.syncable() || **c == Ctl::MonitorVolume)
-            .map(|(c, raw)| (c.param(), raw.clone()))
+            .map(|(c, raw)| {
+                let bytes = if matches!(c, Ctl::HpfFreq(_)) {
+                    let band = crate::dsp::Band { kind: crate::dsp::FilterType::HighPass2, freq: c.kind().decode(raw).unwrap().as_f64(), gain_db: 0.0, q: 0.707 };
+                    crate::dsp::record(&band).to_vec()
+                } else {
+                    raw.clone()
+                };
+                (c.param(), bytes)
+            })
             .collect();
         match state::save(&self.serial, &snap) {
             Ok(()) => self.dirty = false,
@@ -568,6 +576,10 @@ impl<'a> Conn<'a> {
             }
             if let Some(&ctl) = by_param.get(&Param::new(unit, ch, cs)) {
                 self.read(ctl)?;
+            } else if unit == 7 && ch < crate::controls::INPUTS
+                && ((10..=13).contains(&cs) || (cs == 7 && ch < crate::controls::MIC_INPUTS))
+            {
+                self.read_dsp(ch, cs - 6)?;
             }
         }
         Ok(())
@@ -585,23 +597,24 @@ mod tests {
     use std::cell::RefCell;
 
     #[test]
-    fn connect_reuploads_an_already_enabled_hpf() {
+    fn connect_reads_enabled_hpf_without_replacing_its_record() {
         let dev = crate::demo::DemoDevice::default();
         dev.set(Ctl::Hpf(1).param(), &[1]).unwrap();
+        dev.set(Param::new(7, 1, 6), &[3, 0, 126, 0, 0, 0, 181, 0]).unwrap();
         let emit = |_| {};
         let conn = Conn::connect(Box::new(dev), true, &emit).unwrap();
-        assert_eq!(conn.dev.get(Param::new(7, 1, 6), 8).unwrap(), [3, 0, 100, 0, 0, 0, 181, 0]);
-        assert_eq!(conn.dev.get(Param::new(7, 0, 6), 8).unwrap(), [0; 8]);
+        assert_eq!(conn.hpf_freq(1), 126);
+        assert_eq!(conn.dev.get(Param::new(7, 1, 6), 8).unwrap(), [3, 0, 126, 0, 0, 0, 181, 0]);
     }
 
     #[test]
-    fn hpf_cutoff_is_stored_while_off_and_uploaded_while_on() {
+    fn hpf_cutoff_record_tracks_edits_even_while_off() {
         let emit = |_| {};
         let mut conn = Conn::connect(Box::new(crate::demo::DemoDevice::default()), true, &emit).unwrap();
         let record = Param::new(7, 0, 6);
         conn.write(Ctl::HpfFreq(0), Value::Int(180)).unwrap();
         assert_eq!(conn.hpf_freq(0), 180);
-        assert_eq!(conn.dev.get(record, 8).unwrap(), [0; 8]);
+        assert_eq!(conn.dev.get(record, 8).unwrap(), [3, 0, 180, 0, 0, 0, 181, 0]);
 
         conn.write(Ctl::Hpf(0), Value::Bool(true)).unwrap();
         assert_eq!(conn.dev.get(record, 8).unwrap(), [3, 0, 180, 0, 0, 0, 181, 0]);
@@ -610,16 +623,42 @@ mod tests {
 
         conn.write(Ctl::Hpf(0), Value::Bool(false)).unwrap();
         conn.write(Ctl::HpfFreq(0), Value::Int(999)).unwrap();
-        assert_eq!(conn.hpf_freq(0), 250);
+        assert_eq!(conn.hpf_freq(0), 75);
         assert_eq!(conn.hpf_freq(1), 100);
         assert_eq!(conn.dev.get(record, 8).unwrap(), [3, 0, 75, 0, 0, 0, 181, 0]);
 
-        let saved = [(Ctl::HpfFreq(0).param(), 180i16.to_le_bytes().to_vec())].into();
-        conn.restore_hpf(&saved);
-        assert_eq!(conn.hpf_freq(0), 180);
+        let saved = [(record, vec![3, 0, 180, 0, 0, 0, 181, 0])].into();
+        assert_eq!(conn.differences(&saved), vec![(Ctl::HpfFreq(0), Value::Int(180))]);
+        conn.write(Ctl::HpfFreq(0), Value::Int(180)).unwrap();
         assert!(conn.differences(&saved).is_empty());
+    }
+
+    #[test]
+    fn high_device_hpf_cutoff_is_read_and_not_rewritten_on_enable() {
+        let dev = crate::demo::DemoDevice::default();
+        let record = [3, 0, 244, 1, 0, 0, 181, 0];
+        dev.set(Param::new(7, 0, 6), &record).unwrap();
+        let emit = |_| {};
+        let mut conn = Conn::connect(Box::new(dev), true, &emit).unwrap();
+        assert_eq!(conn.hpf_freq(0), 500);
         conn.write(Ctl::Hpf(0), Value::Bool(true)).unwrap();
-        assert_eq!(conn.dev.get(record, 8).unwrap(), [3, 0, 180, 0, 0, 0, 181, 0]);
+        assert_eq!(conn.dev.get(Param::new(7, 0, 6), 8).unwrap(), record);
+        conn.write(Ctl::HpfFreq(0), Value::Int(500)).unwrap();
+        assert_eq!(conn.dev.get(Param::new(7, 0, 6), 8).unwrap(), record);
+    }
+
+    #[test]
+    fn demo_dsp_records_follow_eq_and_phase_edits() {
+        let events = RefCell::new(Vec::new());
+        let emit = |e| events.borrow_mut().push(e);
+        let mut conn = Conn::connect(Box::new(crate::demo::DemoDevice::default()), true, &emit).unwrap();
+        let band = crate::dsp::Band { freq: 480.0, gain_db: 0.5, ..crate::dsp::USER_BAND_DEFAULTS[1] };
+        conn.write_eq(9, 5, &band, true).unwrap();
+        conn.read_dsp(9, 5).unwrap();
+        assert!(events.borrow().iter().any(|e| matches!(e, Event::DspState { input: 9, slot: 5, band: b } if crate::dsp::record(b) == crate::dsp::record(&band))));
+        conn.write_apf(0, crate::dsp::FilterType::AllPass2, 135.0, false).unwrap();
+        conn.read_dsp(0, 1).unwrap();
+        assert!(events.borrow().iter().any(|e| matches!(e, Event::DspState { input: 0, slot: 1, band: b } if crate::dsp::apf_phase(b).is_some_and(|p| (p - 135.0).abs() < 1.0))));
     }
 
     #[test]

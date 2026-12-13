@@ -141,7 +141,7 @@ pub enum Ctl {
     Trim(u8),
     /// Dedicated high-pass filter on/off, mic inputs 0-1 only.
     Hpf(u8),
-    /// Host-side cutoff in Hz, 20..=250; the device cannot report it.
+    /// Cutoff in Hz, decoded from the dedicated HPF parameter record.
     HpfFreq(u8),
     RecordFx(u8),
     DspOrder(u8),
@@ -207,8 +207,7 @@ impl Ctl {
             Lift(a) => p(1, a, 10),
             Trim(a) => p(7, a, 15),
             Hpf(a) => p(1, a, 11),
-            // Unit 255 is host-only state, never a USB parameter.
-            HpfFreq(a) => p(255, a, 0),
+            HpfFreq(a) => p(7, a, 6),
             RecordFx(a) => p(1, a, 13),
             DspOrder(a) => p(7, a, 5),
             CompAttack(a) => p(7, a, 0),

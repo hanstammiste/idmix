@@ -27,14 +27,21 @@ fn path(serial: &str) -> Option<PathBuf> {
 }
 
 /// Text format, one parameter per line: `unit ch cs hexbytes`.
-/// Host-only HPF cutoffs use `255 input 0` with an i16 little-endian Hz value.
+/// Legacy host-only HPF cutoffs (`255 input 0`) are migrated to device parameter records.
 fn parse(text: &str) -> Snapshot {
     text.lines()
         .filter_map(|l| {
             let mut f = l.split_whitespace();
             let p = Param::new(f.next()?.parse().ok()?, f.next()?.parse().ok()?, f.next()?.parse().ok()?);
             let hex = f.next()?;
-            let bytes = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok()).collect::<Option<_>>()?;
+            let bytes: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok()).collect::<Option<_>>()?;
+            if p.unit == 255 {
+                if p.cs != 0 || p.ch >= crate::controls::MIC_INPUTS { return None; }
+                let freq = i16::from_le_bytes(bytes.as_slice().try_into().ok()?);
+                if !(20..=250).contains(&freq) { return None; }
+                let band = crate::dsp::Band { kind: crate::dsp::FilterType::HighPass2, freq: f64::from(freq), gain_db: 0.0, q: 0.707 };
+                return Some((Param::new(7, p.ch, 6), crate::dsp::record(&band).to_vec()));
+            }
             Some((p, bytes))
         })
         .collect()
@@ -69,14 +76,11 @@ mod tests {
 
     #[test]
     fn hpf_cutoffs_round_trip_per_input() {
-        use crate::controls::{Ctl, Value};
-
-        let snap: Snapshot = [(Ctl::HpfFreq(0), 180), (Ctl::HpfFreq(1), 75)]
-            .map(|(ctl, hz)| (ctl.param(), ctl.kind().encode(Value::Int(hz))))
-            .into();
+        let snap = parse("255 0 0 b400\n255 1 0 4b00\n");
+        assert_eq!(crate::dsp::parse_record(&snap[&Param::new(7, 0, 6)]).unwrap().freq, 180.0);
+        assert_eq!(crate::dsp::parse_record(&snap[&Param::new(7, 1, 6)]).unwrap().freq, 75.0);
         let text = format(&snap);
-        assert!(text.contains("255 0 0 b400\n"));
-        assert!(text.contains("255 1 0 4b00\n"));
+        assert!(!text.contains("255 "));
         assert_eq!(parse(&text), snap);
     }
 

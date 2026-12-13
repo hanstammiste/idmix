@@ -1,5 +1,5 @@
-//! Four-band input EQ, polarity and variable phase. Settings the device cannot report
-//! are kept by idmix and uploaded on connect.
+//! Four-band input EQ, polarity and variable phase. Device records join the connect-time
+//! sync choice; enable flags and polarity remain host-side.
 
 use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
@@ -65,6 +65,10 @@ pub struct Eq {
     polarity: [Cell<bool>; INPUTS],
     loading: Cell<bool>,
     linked: [Cell<bool>; INPUTS / 2],
+    device_bands: RefCell<[[Option<Band>; 4]; INPUTS]>,
+    device_phase: [Cell<Option<Band>>; MIC],
+    has_saved: Cell<bool>,
+    resolved: Cell<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -152,13 +156,15 @@ impl Eq {
             phase: std::array::from_fn(|_| Cell::new((90.0, true))),
             phase_on: Default::default(), polarity: Default::default(), loading: Cell::new(false),
             linked: Default::default(),
+            device_bands: RefCell::new([[None; 4]; INPUTS]),
+            device_phase: Default::default(), has_saved: Cell::new(false), resolved: Cell::new(false),
         })
     }
     fn upload(&self, input: usize, band: usize) {
-        let mut b = self.bands.borrow()[input][band];
-        if !self.enabled[input][band].get() { b.kind = FilterType::Bypass; }
+        let b = self.bands.borrow()[input][band];
         let _ = self.tx.send(Cmd::EqBand {
-            input: input as u8, slot: FIRST_SLOT + band as u8, band: b, bypass: !self.on[input].get(),
+            input: input as u8, slot: FIRST_SLOT + band as u8, band: b,
+            bypass: !self.on[input].get() || !self.enabled[input][band].get(),
         });
     }
     fn phase_kind(&self, input: usize) -> FilterType {
@@ -202,10 +208,10 @@ impl Eq {
         if self.loading.get() { return; }
         if let Some(other) = self.mirror(input) {
             self.copy_processing(input, other);
-            if self.on[other].get() { self.upload(other, band); }
+            self.upload(other, band);
         }
         self.refresh();
-        if self.on[input].get() { self.upload(input, band); }
+        self.upload(input, band);
         self.save();
     }
     fn phase_changed(&self, input: usize) {
@@ -227,19 +233,132 @@ impl Eq {
         })
     }
 
-    /// Loads saved state and sends it to the device; demo mode never calls this.
+    /// Loads the saved comparison copy without uploading anything.
     pub fn attach(&self, serial: &str) {
+        self.load_text("");
+        self.file.borrow_mut().take();
+        self.has_saved.set(false);
+        self.resolved.set(false);
+        *self.device_bands.borrow_mut() = [[None; 4]; INPUTS];
+        for phase in &self.device_phase { phase.set(None); }
         let Some(dir) = idmix_core::state::config_dir() else { return };
         let name: String = serial.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
         let path = dir.join(format!("{name}.eq"));
-        if let Ok(saved) = std::fs::read_to_string(&path) { self.load_text(&saved); }
+        if let Ok(saved) = std::fs::read_to_string(&path) {
+            self.load_text(&saved);
+            self.has_saved.set(true);
+        }
         *self.file.borrow_mut() = Some(path);
         self.refresh();
-        for input in 0..INPUTS {
-            for band in 0..4 { self.upload(input, band); }
-            if input < MIC { self.upload_phase(input); }
+    }
+
+    pub fn restore_link(&self, pair: usize, on: bool) {
+        self.linked[pair].set(on);
+    }
+
+    pub fn receive(&self, input: u8, slot: u8, band: Band) {
+        let i = usize::from(input);
+        match slot {
+            4..=7 => self.device_bands.borrow_mut()[i][usize::from(slot - 4)] = Some(band),
+            1 if i < MIC => self.device_phase[i].set(Some(band)),
+            _ => return,
+        }
+        if self.resolved.get() {
+            self.adopt_device();
+            self.save();
         }
     }
+
+    fn device_band(&self, input: usize, n: usize) -> Option<Band> {
+        let mut band = self.device_bands.borrow()[input][n]?;
+        // Older idmix versions recorded disabled bands as type 11, losing only their shape.
+        if band.kind == FilterType::Bypass {
+            if band.freq <= 0.0 || band.freq >= 22050.0 || band.q <= 0.0 { return None; }
+            band.kind = self.bands.borrow()[input][n].kind;
+        }
+        Some(band)
+    }
+
+    pub fn differences(&self) -> Vec<String> {
+        if !self.has_saved.get() { return Vec::new(); }
+        let mut out = Vec::new();
+        let show = |b: Band| format!("{:?}, {:.0} Hz {:+.2} dB, Q {:.3}", b.kind, b.freq, b.gain_db, b.q);
+        for i in 0..INPUTS {
+            for n in 0..4 {
+                let saved = self.bands.borrow()[i][n];
+                if let Some(device) = self.device_band(i, n)
+                    && dsp::record(&device) != dsp::record(&saved)
+                {
+                    out.push(format!("{} EQ band {}: {} vs saved {}", idmix_core::controls::input_name(i as u8), n + 1, show(device), show(saved)));
+                }
+            }
+            if i < MIC && let Some(device) = self.device_phase[i].get() {
+                let saved_kind = self.phase_kind(i);
+                let saved = dsp::apf_record(saved_kind, self.phase[i].get().0);
+                if matches!(device.kind, FilterType::Bypass | FilterType::AllPass1 | FilterType::AllPass2)
+                    && (device.kind != saved_kind || (device.kind != FilterType::Bypass && dsp::record(&device) != saved))
+                {
+                    let describe = |kind, phase: f64| match kind {
+                        FilterType::Bypass => "off".to_owned(),
+                        FilterType::AllPass1 => format!("on, first order, {phase:.0}°"),
+                        _ => format!("on, second order, {phase:.0}°"),
+                    };
+                    out.push(format!("Input {} phase: {} vs saved {}", i + 1,
+                        describe(device.kind, dsp::apf_phase(&device).unwrap_or(self.phase[i].get().0)),
+                        describe(saved_kind, self.phase[i].get().0)));
+                }
+            }
+        }
+        out
+    }
+
+    fn adopt_device(&self) {
+        for i in 0..INPUTS {
+            for n in 0..4 {
+                if let Some(band) = self.device_band(i, n) {
+                    self.bands.borrow_mut()[i][n] = band;
+                }
+            }
+            if i < MIC && let Some(band) = self.device_phase[i].get() {
+                match band.kind {
+                    FilterType::Bypass => self.phase_on[i].set(false),
+                    FilterType::AllPass1 | FilterType::AllPass2 => {
+                        let knob = self.phase[i].get().0;
+                        let phase = if dsp::record(&band) == dsp::apf_record(band.kind, knob) {
+                            knob
+                        } else {
+                            dsp::apf_phase(&band).unwrap_or(knob)
+                        };
+                        self.phase_on[i].set(true);
+                        self.phase[i].set((phase, band.kind == FilterType::AllPass2));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        *self.device_bands.borrow_mut() = [[None; 4]; INPUTS];
+        for phase in &self.device_phase { phase.set(None); }
+        self.refresh();
+    }
+
+    pub fn sync(&self, choice: idmix_core::session::SyncChoice) {
+        use idmix_core::session::SyncChoice;
+        match choice {
+            SyncChoice::ToDevice => {
+                *self.device_bands.borrow_mut() = [[None; 4]; INPUTS];
+                for phase in &self.device_phase { phase.set(None); }
+                for input in 0..INPUTS {
+                    for band in 0..4 { self.upload(input, band); }
+                    if input < MIC { self.upload_phase(input); }
+                }
+            }
+            SyncChoice::FromDevice | SyncChoice::Skip => self.adopt_device(),
+        }
+        if choice == SyncChoice::Skip { self.file.borrow_mut().take(); }
+        self.resolved.set(true);
+        self.save();
+    }
+
     fn load_text(&self, saved: &str) {
         // Missing bandon lines in old files mean enabled, including when switching devices.
         *self.bands.borrow_mut() = [USER_BAND_DEFAULTS; INPUTS];
@@ -258,7 +377,7 @@ impl Eq {
                     let parsed = (|| {
                         let n = f[2].parse::<usize>().ok().filter(|n| *n < 4)?;
                         let id = f[3].parse::<u8>().ok()?;
-                        let kind = TYPES.iter().find(|t| t.1.id() == id)?.1;
+                        let kind = dsp::parse_record(&[id, 0, 100, 0, 0, 0, 128, 0])?.kind;
                         let (freq, gain, q) = (parse_value(f[4])?, parse_value(f[5])?, parse_value(f[6])?);
                         Some((n, Band { kind, freq: freq.clamp(20.0, 20000.0), gain_db: gain.clamp(-GAIN_DB, GAIN_DB), q: q.clamp(0.5, 12.0) }))
                     })();
@@ -292,7 +411,11 @@ impl Eq {
             let _ = writeln!(out, "phase {i} {} {knob}", if second { 2 } else { 1 });
             let _ = writeln!(out, "on {i} {} {} {}", u8::from(self.on[i].get()), u8::from(self.polarity[i].get()), u8::from(self.phase_on[i].get()));
         }
-        if let Err(e) = std::fs::write(path, out) { eprintln!("idmix: saving the EQ failed: {e}"); }
+        let tmp = path.with_extension("eq.tmp");
+        let result = std::fs::create_dir_all(path.parent().expect("EQ file has a parent"))
+            .and_then(|()| std::fs::write(&tmp, out))
+            .and_then(|()| std::fs::rename(&tmp, path));
+        if let Err(e) = result { eprintln!("idmix: saving the EQ failed: {e}"); }
     }
     fn refresh(&self) {
         self.loading.set(true);
@@ -922,13 +1045,61 @@ mod tests {
         assert!((db_at(&eq.coeffs(0), 500.0)).abs() < 1e-8);
         eq.upload(0, 1);
         let Cmd::EqBand { band, slot, bypass, .. } = rx.recv().unwrap() else { panic!("expected EQ upload") };
-        assert_eq!(band.kind, FilterType::Bypass);
+        assert_eq!(band.kind, FilterType::Parametric);
         assert_eq!(slot, 5);
-        assert!(!bypass);
+        assert!(bypass);
         eq.on[0].set(false);
         eq.upload(0, 0);
         assert!(matches!(rx.recv().unwrap(), Cmd::EqBand { bypass: true, .. }));
     }
+    #[test]
+    fn device_adoption_and_differences_preserve_host_flags() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let eq = Eq::new(tx);
+        eq.load_text("band 0 1 8 500 0 2\nbandon 0 1 0\nphase 0 2 90\non 0 1 1 1\n");
+        eq.has_saved.set(true);
+        let band = Band { freq: 480.0, gain_db: 0.5, q: 294.0 / 256.0, ..USER_BAND_DEFAULTS[1] };
+        eq.receive(0, 5, band);
+        eq.receive(0, 4, dsp::parse_record(&[11, 0, 0, 0, 0, 0, 0, 0]).unwrap());
+        eq.receive(0, 1, dsp::parse_record(&dsp::apf_record(FilterType::Bypass, 90.0)).unwrap());
+        let diff = eq.differences();
+        assert!(diff.iter().any(|d| d.contains("EQ band 2") && d.contains("480") && d.contains("500")));
+        assert!(diff.iter().any(|d| d.contains("phase: off vs saved on")));
+        eq.sync(idmix_core::session::SyncChoice::FromDevice);
+        assert_eq!(eq.bands.borrow()[0][1], band);
+        assert!(!eq.enabled[0][1].get());
+        assert!(eq.on[0].get() && eq.polarity[0].get());
+        assert!(!eq.phase_on[0].get());
+        assert!(eq.differences().is_empty());
+        assert!(rx.try_recv().is_err());
+        assert_eq!(eq.bands.borrow()[0][0], USER_BAND_DEFAULTS[0]);
+        // A later device echo must not undo an unrelated edit made while EQ is off.
+        eq.bands.borrow_mut()[0][2].freq = 3000.0;
+        eq.receive(0, 5, band);
+        assert_eq!(eq.bands.borrow()[0][2].freq, 3000.0);
+        eq.receive(0, 1, dsp::parse_record(&dsp::apf_record(FilterType::AllPass1, 135.0)).unwrap());
+        assert!(eq.phase_on[0].get());
+        let (phase, second) = eq.phase[0].get();
+        assert!((phase - 135.0).abs() < 1.0 && !second);
+        let wire = dsp::apf_record(FilterType::AllPass1, 135.0);
+        assert_eq!(dsp::apf_record(FilterType::AllPass1, phase), wire);
+        eq.receive(0, 1, dsp::parse_record(&wire).unwrap());
+        assert_eq!(eq.phase[0].get(), (phase, false));
+    }
+
+    #[test]
+    fn restoring_saved_eq_sends_saved_values_not_device_values() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let eq = Eq::new(tx);
+        eq.receive(0, 5, Band { freq: 480.0, ..USER_BAND_DEFAULTS[1] });
+        eq.sync(idmix_core::session::SyncChoice::ToDevice);
+        let restored = rx.try_iter().find_map(|c| match c {
+            Cmd::EqBand { input: 0, slot: 5, band, .. } => Some(band),
+            _ => None,
+        }).unwrap();
+        assert_eq!(restored, USER_BAND_DEFAULTS[1]);
+    }
+
     #[test]
     fn loaded_values_are_safe_and_gain_reaches_twelve_db() {
         let eq = eq();

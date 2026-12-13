@@ -80,6 +80,14 @@ impl Default for DemoDevice {
             state.set(Ctl::SgTarget(a), Value::Real(-12.0));
         }
         for a in 0..INPUTS {
+            for (n, band) in crate::dsp::USER_BAND_DEFAULTS.iter().enumerate() {
+                state.values.insert(Param::new(7, a, 10 + n as u8), crate::dsp::record(band).to_vec());
+            }
+            if a < MIC_INPUTS {
+                let hpf = crate::dsp::Band { kind: crate::dsp::FilterType::HighPass2, freq: 100.0, gain_db: 0.0, q: 0.707 };
+                state.values.insert(Param::new(7, a, 6), crate::dsp::record(&hpf).to_vec());
+                state.values.insert(Param::new(7, a, 7), crate::dsp::apf_record(crate::dsp::FilterType::Bypass, 90.0).to_vec());
+            }
             state.set(Ctl::CompAttack(a), Value::Real(10.0));
             state.set(Ctl::CompRelease(a), Value::Real(100.0));
             state.set(Ctl::CompThreshold(a), Value::Real(-18.0));
