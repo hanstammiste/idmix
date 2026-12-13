@@ -359,7 +359,15 @@ impl<'a> Conn<'a> {
                 } else {
                     k.decode(bytes)?
                 };
-                (k.decode(raw) != Some(want)).then_some((ctl, want))
+                let actual = k.decode(raw)?;
+                let equal = match ctl {
+                    Ctl::Send { .. } | Ctl::MixMaster(_) => {
+                        let (a, b) = (actual.as_f64(), want.as_f64());
+                        (a <= -120.0 && b <= -120.0) || (a - b).abs() <= 0.05
+                    }
+                    _ => actual == want,
+                };
+                (!equal).then_some((ctl, want))
             })
             .collect();
         out.sort_by_key(|(c, _)| c.label());
@@ -380,12 +388,7 @@ impl<'a> Conn<'a> {
                 // The UI adds EQ differences before choosing the existing sync direction.
                 let differences = diff.iter().map(|(c, want)| {
                     let actual = self.values.get(c).and_then(|raw| c.kind().decode(raw)).unwrap();
-                    let show = |v: Value| match v {
-                        Value::Bool(v) => if v { "on".to_owned() } else { "off".to_owned() },
-                        Value::Int(v) => v.to_string(),
-                        Value::Real(v) => format!("{v:.2}"),
-                    };
-                    format!("{}: {} vs saved {}", c.label(), show(actual), show(*want))
+                    format!("{}: iD2 {}, saved {}", c.label(), c.format_value(actual), c.format_value(*want))
                 }).collect();
                 (self.emit)(Event::SyncNeeded { differences });
             }
@@ -595,6 +598,29 @@ fn meters(dev: &dyn Transport) -> Res<Event> {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    #[test]
+    fn sync_ignores_mixer_floor_and_wire_rounding_but_preserves_level_and_sign() {
+        let emit = |_| {};
+        let mut conn = Conn::connect(Box::new(crate::demo::DemoDevice::default()), true, &emit).unwrap();
+        let send = Ctl::Send { mix: 0, input: 10, right: false };
+        for ctl in [send, Ctl::MixMaster(2)] {
+            for (actual, saved, differs) in [
+                (-127.0, -128.0, false),
+                (-120.0, -128.0, false),
+                (0.0, -1.0 / 256.0, false),
+                (0.0, 12.0 / 256.0, false),
+                (0.0, 13.0 / 256.0, true),
+                (-0.26, 0.26, true),
+                (0.0, -0.26, true),
+                (-119.0, -128.0, true),
+            ] {
+                conn.values.insert(ctl, ctl.kind().encode(Value::Real(actual)));
+                let snapshot = [(ctl.param(), ctl.kind().encode(Value::Real(saved)))].into();
+                assert_eq!(!conn.differences(&snapshot).is_empty(), differs, "{ctl:?}: {actual} vs {saved}");
+            }
+        }
+    }
 
     #[test]
     fn connect_reads_enabled_hpf_without_replacing_its_record() {

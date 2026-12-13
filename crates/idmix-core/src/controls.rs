@@ -342,6 +342,48 @@ impl Ctl {
         }
     }
 
+    /// A device or saved value in the units and vocabulary used by the controls.
+    pub fn format_value(self, value: Value) -> String {
+        use Ctl::*;
+        let choices = match self {
+            SampleRate => SAMPLE_RATES,
+            ClockSource => CLOCK_SOURCES,
+            OpticalInMode => OPTICAL_MODES,
+            FrontMeterSource => FRONT_METER_SOURCES,
+            FnAssign => FN_ASSIGNMENTS,
+            MonoChannel => MONO_CHANNELS,
+            MonitorSource => MONITOR_SOURCES,
+            Route(d) => route_choices(d / 2),
+            Impedance(_) => IMPEDANCES,
+            DspOrder(_) => DSP_ORDERS,
+            SgDuration => SG_DURATIONS,
+            SgCountdown => SG_COUNTDOWNS,
+            SgTarget(_) => SG_TARGETS,
+            TalkbackSource => TALKBACK_SOURCES,
+            _ => &[],
+        };
+        let raw = match self {
+            Route(d) => value.as_int() - i32::from(d % 2),
+            _ => value.as_int(),
+        };
+        if let Some((label, _)) = choices.iter().find(|(_, v)| *v == raw) {
+            return (*label).to_owned();
+        }
+        let number = |v: f64| format!("{v:.3}").trim_end_matches('0').trim_end_matches('.').to_owned();
+        let v = value.as_f64();
+        match self {
+            CompRatio(_) => format!("{}:1", number(v)),
+            CompAttack(_) | CompRelease(_) => format!("{} ms", number(v)),
+            ReverbDamping | HpfFreq(_) => format!("{} Hz", number(v)),
+            _ => match self.kind() {
+                Kind::Bool | Kind::Bit0 => if value.as_bool() { "on" } else { "off" }.to_owned(),
+                Kind::Db => format!("{} dB", number(v)),
+                Kind::Norm => format!("{} %", number(v * 100.0)),
+                _ => number(v),
+            },
+        }
+    }
+
     /// Every control the app reads on connect.
     pub fn all() -> Vec<Ctl> {
         use Ctl::*;
@@ -525,6 +567,26 @@ pub fn meter_db(raw: u16) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn values_have_control_units_and_choice_labels() {
+        for (ctl, value, expected) in [
+            (Ctl::MonitorMute, Value::Bool(true), "on"),
+            (Ctl::Hpf(0), Value::Bool(false), "off"),
+            (Ctl::CompMix(0), Value::Real(0.42), "42 %"),
+            (Ctl::CompThreshold(0), Value::Real(-18.5), "-18.5 dB"),
+            (Ctl::Send { mix: 0, input: 10, right: false }, Value::Real(-1.0 / 256.0), "-0.004 dB"),
+            (Ctl::HpfFreq(0), Value::Int(180), "180 Hz"),
+            (Ctl::CompAttack(0), Value::Real(1.5), "1.5 ms"),
+            (Ctl::CompRatio(0), Value::Real(4.0), "4:1"),
+            (Ctl::OpticalInMode, Value::Int(1), "S/PDIF"),
+            (Ctl::DspOrder(0), Value::Int(1), "Compressor, then EQ"),
+            (Ctl::Route(1), Value::Int(13), "Virtual Thru 1+2"),
+            (Ctl::SgCountdown, Value::Int(0), "Off"),
+        ] {
+            assert_eq!(ctl.format_value(value), expected);
+        }
+    }
+
     use super::*;
 
     #[test]

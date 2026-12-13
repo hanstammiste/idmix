@@ -94,6 +94,7 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
     let values = ui.values.borrow();
     let get = |c: Ctl| values.get(&c).copied();
     let routing = ui.mixer.routing();
+    let computer_row = routing.len() - 4;
     let y_src = |q: usize| TOP + 24.0 + q as f64 * ROW;
     let x_trunk = |m: usize| X_TRUNK + m as f64 * TRUNK_GAP;
     // Mix stations sit between source rows, spread down the middle.
@@ -215,7 +216,7 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
         }
         None => {
             ink(cr, 1.0);
-            (X_SRC, y_src(5))
+            (X_SRC, y_src(computer_row))
         }
     };
     let monitor_db = get(Ctl::MonitorVolume).map(|v| v.as_f64());
@@ -241,7 +242,7 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
             }
             30 => ((X_MIX + 70.0, y_mix(1)), mix_live[1]),
             32 => ((X_MIX + 70.0, y_mix(2)), mix_live[2]),
-            12 | 14 | 16 => ((X_SRC, y_src(5 + ((code - 12) / 2) as usize)), true),
+            12 | 14 | 16 => ((X_SRC, y_src(computer_row + ((code - 12) / 2) as usize)), true),
             _ => ((X_MIX, y), false),
         };
         let colour = |cr: &gtk::cairo::Context, alpha: f64| match code {

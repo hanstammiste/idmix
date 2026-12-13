@@ -95,8 +95,10 @@ used only to learn the protocol. Checklist against the documentation sections:
   type u16, freq u16, gain i16 /256, Q u16 /256) read back with GET, and all four user bands and the
   HPF cutoff matched idmix's saved files exactly (read-only probe, MK3 only). Phase filter off reads
   as type 11. Still unknown: whether the whole-EQ switch changes the records (it lives in the
-  coefficients), and where polarity is stored. Next: read bands/HPF/phase on connect instead of
-  trusting saved files alone.
+  coefficients), and where polarity is stored. idmix now reads bands, HPF cutoff and phase from the
+  device on connect; differences from its saved copy go through the sync-on-connect dialog.
+  Host-only still: whole-EQ switch, per-band enable, polarity, mixer names/link choice, compressor
+  last mix.
 - HP1 "Virtual Thru": idmix uses router codes 12/14/16 for Virtual Thru 1+2/3+4/5+6; another
   open-source MK3 app maps Virtual Thru to codes 0x0A-0x0F (10-15). Needs an audible test with the
   owner before changing anything. Main = 0x2B for HP1 and 0x27 for Main out agree.

@@ -287,7 +287,10 @@ impl Eq {
             for n in 0..4 {
                 let saved = self.bands.borrow()[i][n];
                 if let Some(device) = self.device_band(i, n)
-                    && dsp::record(&device) != dsp::record(&saved)
+                    && (device.kind.id() != saved.kind.id()
+                        || device.freq as u16 != saved.freq as u16
+                        || (device.gain_db - saved.gain_db).abs() > 1.0 / 128.0
+                        || (device.q - saved.q).abs() > 1.0 / 128.0)
                 {
                     out.push(format!("{} EQ band {}: {} vs saved {}", idmix_core::controls::input_name(i as u8), n + 1, show(device), show(saved)));
                 }
@@ -964,6 +967,55 @@ impl Eq {
 mod tests {
     use super::*;
     fn eq() -> Rc<Eq> { Eq::new(std::sync::mpsc::channel().0) }
+
+    #[test]
+    fn sync_ignores_record_quantisation_but_keeps_real_band_changes() {
+        let eq = eq();
+        eq.has_saved.set(true);
+        for input in 0..INPUTS {
+            for (n, band) in USER_BAND_DEFAULTS.iter().enumerate() {
+                let mut device = *band;
+                if matches!(n, 0 | 3) { device.q = 182.0 / 256.0; }
+                eq.receive(input as u8, FIRST_SLOT + n as u8, device);
+            }
+        }
+        assert!(eq.differences().is_empty());
+
+        let saved = USER_BAND_DEFAULTS[0];
+        let mut device = Band { gain_db: 1.0 / 128.0, q: saved.q + 1.0 / 128.0, ..saved };
+        eq.receive(0, FIRST_SLOT, device);
+        assert!(eq.differences().is_empty());
+        device.gain_db = 3.0 / 256.0;
+        eq.receive(0, FIRST_SLOT, device);
+        assert_eq!(eq.differences().len(), 1);
+        device = Band { freq: 26.0, ..saved };
+        eq.receive(0, FIRST_SLOT, device);
+        assert_eq!(eq.differences().len(), 1);
+        device = Band { kind: FilterType::HighPass2, ..saved };
+        eq.receive(0, FIRST_SLOT, device);
+        assert_eq!(eq.differences().len(), 1);
+        device = Band { q: saved.q + 3.0 / 256.0, ..saved };
+        eq.receive(0, FIRST_SLOT, device);
+        assert_eq!(eq.differences().len(), 1);
+
+        eq.bands.borrow_mut()[0] = [
+            Band { kind: FilterType::HighPass2, freq: 70.0, gain_db: -1.5, q: 0.551 },
+            Band { freq: 480.0, gain_db: 0.5, q: 1.148, ..USER_BAND_DEFAULTS[1] },
+            Band { freq: 2743.0, q: 1.5, ..USER_BAND_DEFAULTS[2] },
+            Band { freq: 10693.0, ..USER_BAND_DEFAULTS[3] },
+        ];
+        for (n, band) in [
+            Band { freq: 114.0, gain_db: 2253.0 / 256.0, q: 182.0 / 256.0, ..USER_BAND_DEFAULTS[0] },
+            Band { freq: 423.0, gain_db: 614.0 / 256.0, ..USER_BAND_DEFAULTS[1] },
+            USER_BAND_DEFAULTS[2],
+            Band { q: 182.0 / 256.0, ..USER_BAND_DEFAULTS[3] },
+        ].into_iter().enumerate() {
+            eq.receive(0, FIRST_SLOT + n as u8, band);
+        }
+        let differences = eq.differences();
+        assert_eq!(differences.len(), 4);
+        assert!(differences.iter().all(|line| line.starts_with("Input 1 EQ band ")));
+    }
 
     #[test]
     fn digital_link_copies_left_and_mirrors_edits_without_touching_mics() {

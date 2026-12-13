@@ -303,6 +303,7 @@ impl Mixer {
     pub fn routing(&self) -> Vec<(String, [Option<f64>; MIXES + 1])> {
         let st = self.state.borrow();
         (0..PAIRS)
+            .filter(|&q| self.pair_present(q))
             .map(|q| {
                 let level = std::array::from_fn(|m| {
                     let (a, b) = (st.compile(m, 2 * q), st.compile(m, 2 * q + 1));
@@ -453,7 +454,7 @@ impl Mixer {
         let st = self.state.borrow();
         let linked = st.linked[q];
         // Pairs 1..=4 are Dig 1–2 … Dig 7–8.
-        let present = !(1..=4).contains(&q) || 2 * (q - 1) < usize::from(self.optical.get());
+        let present = self.pair_present(q);
         let renamed = !st.names[q].is_empty();
         let show = |w: &StripW, s: Strip, name: String, sub: String, solo: bool| {
             w.name.set_label(&name);
@@ -491,6 +492,10 @@ impl Mixer {
         }
         drop(st);
         self.updating.set(false);
+    }
+
+    fn pair_present(&self, q: usize) -> bool {
+        !(1..=4).contains(&q) || 2 * (q - 1) < usize::from(self.optical.get())
     }
 
     pub fn set_optical(&self, n: u8) {
@@ -819,7 +824,7 @@ impl Mixer {
         for m in 0..=REVERB {
             let name = if m == REVERB { "Reverb sends" } else { MIX_NAMES[m] };
             let section = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
-            let board = gtk::Box::builder().css_classes(["board", ["board-main", "board-a", "board-b", "board-reverb"][m]]).build();
+            let board = gtk::Box::builder().margin_end(12).css_classes(["board", ["board-main", "board-a", "board-b", "board-reverb"][m]]).build();
             let n = if m == REVERB { REVERB_INPUTS / 2 } else { PAIRS };
             let pairs: Vec<PairW> = (0..n).map(|q| self.pair(m, q, &board, meter, extras)).collect();
             if m == REVERB {
@@ -828,7 +833,8 @@ impl Mixer {
                 self.master(m, &board, mix_meter);
                 all_pairs.push(pairs);
             }
-            let scroll = gtk::ScrolledWindow::builder().child(&board).vscrollbar_policy(gtk::PolicyType::Never).hexpand(true).vexpand(true).propagate_natural_height(true).build();
+            // Keep the overflow scrollbar exposed, with its own space below the strips.
+            let scroll = gtk::ScrolledWindow::builder().child(&board).overlay_scrolling(false).vscrollbar_policy(gtk::PolicyType::Never).hexpand(true).vexpand(true).propagate_natural_height(true).build();
             crate::strip_controls::horizontal_scroll(&board, &scroll);
             crate::strip_controls::horizontal_scroll(wheel_host, &scroll);
             section.append(&scroll);

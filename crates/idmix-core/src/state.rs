@@ -42,6 +42,12 @@ fn parse(text: &str) -> Snapshot {
                 let band = crate::dsp::Band { kind: crate::dsp::FilterType::HighPass2, freq: f64::from(freq), gain_db: 0.0, q: 0.707 };
                 return Some((Param::new(7, p.ch, 6), crate::dsp::record(&band).to_vec()));
             }
+            // Legacy snapshots can contain an unset ratio (zero), never a restorable setting.
+            if p.unit == 7 && p.cs == 3 && p.ch < crate::controls::INPUTS
+                && crate::controls::Ctl::CompRatio(p.ch).kind().decode(&bytes).is_none_or(|v| v.as_f64() < 1.0)
+            {
+                return None;
+            }
             Some((p, bytes))
         })
         .collect()
@@ -73,6 +79,15 @@ pub fn save(serial: &str, s: &Snapshot) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unset_compressor_ratios_are_not_restorable() {
+        let saved = parse("7 0 3 0000\n7 1 3 0002\n7 2 3 00\n7 3 3 0004\n");
+        assert!(!saved.contains_key(&Param::new(7, 0, 3)));
+        assert!(!saved.contains_key(&Param::new(7, 2, 3)));
+        assert_eq!(saved[&Param::new(7, 1, 3)], [0, 2]);
+        assert_eq!(saved[&Param::new(7, 3, 3)], [0, 4]);
+    }
 
     #[test]
     fn hpf_cutoffs_round_trip_per_input() {

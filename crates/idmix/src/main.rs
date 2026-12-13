@@ -107,7 +107,7 @@ struct Ui {
     serial: adw::ActionRow,
     firmware: adw::ActionRow,
     toasts: adw::ToastOverlay,
-    sync_page: adw::StatusPage,
+    sync_page: gtk::Label,
     /// Serial of the connected device, for its saved mixer state.
     serial_no: RefCell<String>,
     /// Inputs included in the last Smartgain run; the iD2 clears its arming after a run.
@@ -492,7 +492,7 @@ impl Ui {
             body += &format!("• {d}\n");
         }
         body += "\nMonitor, output and headphone levels and 48V phantom power are never synced.";
-        self.sync_page.set_description(Some(&body));
+        self.sync_page.set_label(&body);
         self.root.set_visible_child_name("sync");
         self.switcher.set_visible(false);
     }
@@ -500,6 +500,34 @@ impl Ui {
 
 /// The in-window sync prompt: a page with the three choices.
 fn sync_page(ui: &Rc<Ui>) {
+    let page = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(24)
+        .halign(gtk::Align::Center).valign(gtk::Align::Center)
+        .margin_top(32).margin_bottom(32).margin_start(24).margin_end(24).build();
+    let icon = gtk::DrawingArea::builder().content_width(64).content_height(64).halign(gtk::Align::Center).build();
+    icon.set_draw_func(|area, cr, _, _| {
+        let fg = area.color();
+        cr.set_source_rgba(f64::from(fg.red()), f64::from(fg.green()), f64::from(fg.blue()), f64::from(fg.alpha()));
+        cr.set_line_width(4.0);
+        cr.set_line_cap(gtk::cairo::LineCap::Round);
+        cr.set_line_join(gtk::cairo::LineJoin::Round);
+        for angle in [0.0, std::f64::consts::PI] {
+            let _ = cr.save();
+            cr.translate(32.0, 32.0);
+            cr.rotate(angle);
+            cr.arc(0.0, 0.0, 22.0, -2.6, -0.3);
+            cr.move_to(13.0, -15.0);
+            cr.line_to(21.0, -6.5);
+            cr.line_to(27.0, -17.0);
+            let _ = cr.stroke();
+            let _ = cr.restore();
+        }
+    });
+    page.append(&icon);
+    page.append(&gtk::Label::builder().label("Sync settings").css_classes(["title-1"]).build());
+    let differences = gtk::ScrolledWindow::builder().child(&ui.sync_page).overlay_scrolling(false).width_request(720)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .max_content_height(360).propagate_natural_height(true).build();
+    page.append(&differences);
     let buttons = gtk::Box::new(gtk::Orientation::Vertical, 12);
     buttons.set_halign(gtk::Align::Center);
     let choices = [
@@ -524,8 +552,9 @@ fn sync_page(ui: &Rc<Ui>) {
     let hint = gtk::Label::new(Some("You can choose a default on the Device page."));
     hint.add_css_class("dim-label");
     buttons.append(&hint);
-    ui.sync_page.set_child(Some(&buttons));
-    ui.root.add_named(&ui.sync_page, Some("sync"));
+    page.append(&buttons);
+    let scroll = gtk::ScrolledWindow::builder().child(&page).hscrollbar_policy(gtk::PolicyType::Never).build();
+    ui.root.add_named(&scroll, Some("sync"));
 }
 
 /// Meter zone thresholds and colours (green → yellow → red), applied to every meter at once.
@@ -1457,7 +1486,7 @@ fn build(app: &adw::Application) {
         sg_duration: Cell::default(),
         sg_panel: smartgain::Panel::new(),
         sg_gains_before: Cell::default(),
-        sync_page: adw::StatusPage::builder().icon_name("emblem-synchronizing-symbolic").title("Sync settings").build(),
+        sync_page: gtk::Label::builder().wrap(true).max_width_chars(90).xalign(0.0).build(),
         switcher: switcher.clone(),
         values: RefCell::default(),
         band_status: gtk::Label::builder().css_classes(["status"]).build(),
