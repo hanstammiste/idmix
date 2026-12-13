@@ -91,11 +91,18 @@ used only to learn the protocol. Checklist against the documentation sections:
   Shift + vertical drag and by the mouse wheel over a point.
 
 ## Open questions
-- The 8-byte EQ band records (unit 7, cs 6+slot) read back with GET, contrary to the research
-  notes. Bypass lives in the coefficients, so the records alone can't tell whether a band is on.
- (docs vs. decoded behaviour)
-- Docs list HP1 sources Main Mix / Mix A / Mix B / Host (computer 1–2); the routing table offers
-  Virtual Thru 5+6. Check which source code "Host" uses before exposing it.
+- EQ band records (unit 7, ch = input, cs 6 = HPF, 7 = phase filter, 10-13 = user bands; 8 bytes:
+  type u16, freq u16, gain i16 /256, Q u16 /256) read back with GET, and all four user bands and the
+  HPF cutoff matched idmix's saved files exactly (read-only probe, MK3 only). Phase filter off reads
+  as type 11. Still unknown: whether the whole-EQ switch changes the records (it lives in the
+  coefficients), and where polarity is stored. Next: read bands/HPF/phase on connect instead of
+  trusting saved files alone.
+- HP1 "Virtual Thru": idmix uses router codes 12/14/16 for Virtual Thru 1+2/3+4/5+6; another
+  open-source MK3 app maps Virtual Thru to codes 0x0A-0x0F (10-15). Needs an audible test with the
+  owner before changing anything. Main = 0x2B for HP1 and 0x27 for Main out agree.
+- `ENT_SYSTEM` (unit 0): cs 0 reads 1 (boot finished) and cs 12 reads 1 (host online) on the owner's
+  unit; the other app writes cs 12 = 1 on connect and waits for cs 0 != 0. Maybe related to the one-off
+  EPROTO lockup; idmix does neither yet (a write to cs 12 would need care).
 - Docs: muting an analogue input in iD Control pulses its hardware button, so mixer mute for
   inputs 1–2 may be the input mute (1, a, 1) rather than a −128 dB send. Verify.
 - Docs give Dim Amount −12…0 dB (default −10); the tested unit reads −15 dB.
