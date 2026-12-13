@@ -105,7 +105,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             println!("input {a}: {kind:?} phase {phase} polarity {}", if *pol == "1" { "inverted" } else { "normal" });
         }
-        ["meters", group, count] => println!("{:?}", dev.meters(num(group)?, num(count)?)?),
+        ["meters", group, count] => {
+            let mut levels = vec![0; usize::from(num(count)?)];
+            dev.meters(num(group)?, &mut levels)?;
+            println!("{levels:?}");
+        }
         ["changes", rest @ ..] => {
             let len = rest.first().map(|l| num(l)).transpose()?.unwrap_or(64);
             println!("{:02x?}", dev.pending_changes(len)?);

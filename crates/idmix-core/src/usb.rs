@@ -25,6 +25,10 @@ const REQ_DSP_COEFFS: u8 = 7;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("meter count exceeds the control transfer limit")]
+    InvalidMeterCount,
+    #[error("USB meter response was incomplete")]
+    ShortMeterRead,
     #[error("no supported Audient device found")]
     NotFound,
     #[error("cannot open the device (is the udev rule installed?): {0}")]
@@ -41,7 +45,7 @@ pub trait Transport {
     fn set(&self, p: Param, data: &[u8]) -> Result<()>;
     fn upload_coeffs(&self, p: Param, payload: &[u8; 32]) -> Result<()>;
     fn pending_changes(&self, len: u16) -> Result<Vec<u8>>;
-    fn meters(&self, group: u16, count: u16) -> Result<Vec<u16>>;
+    fn meters(&self, group: u16, levels: &mut [u16]) -> Result<()>;
     fn serial(&self) -> Option<&str>;
     fn version(&self) -> u16;
 }
@@ -138,9 +142,16 @@ impl Device {
     }
 
     /// Meter levels of one meter group.
-    pub fn meters(&self, group: u16, count: u16) -> Result<Vec<u16>> {
-        let raw = self.control_in(REQ_METERS, group, IFACE, count * 2)?;
-        Ok(raw.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect())
+    pub fn meters(&self, group: u16, levels: &mut [u16]) -> Result<()> {
+        let length = levels.len().checked_mul(2).and_then(|n| u16::try_from(n).ok())
+            .ok_or(Error::InvalidMeterCount)?;
+        // nusb's control_in owns its byte buffer; decode directly into the caller's storage.
+        let raw = self.control_in(REQ_METERS, group, IFACE, length)?;
+        if raw.len() != usize::from(length) { return Err(Error::ShortMeterRead); }
+        for (level, bytes) in levels.iter_mut().zip(raw.as_chunks::<2>().0) {
+            *level = u16::from_le_bytes(*bytes);
+        }
+        Ok(())
     }
 }
 
@@ -161,8 +172,8 @@ impl Transport for Device {
         Device::pending_changes(self, len)
     }
 
-    fn meters(&self, group: u16, count: u16) -> Result<Vec<u16>> {
-        Device::meters(self, group, count)
+    fn meters(&self, group: u16, levels: &mut [u16]) -> Result<()> {
+        Device::meters(self, group, levels)
     }
 
     fn serial(&self) -> Option<&str> {

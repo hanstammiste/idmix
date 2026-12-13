@@ -18,6 +18,8 @@ const SG_POLL: Duration = Duration::from_millis(250);
 const RECONNECT_EVERY: Duration = Duration::from_secs(1);
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
 
+// Meters is large on purpose: fixed arrays avoid a per-frame allocation at 25 Hz.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum Event {
     Connected { serial: String, firmware: String, demo: bool },
@@ -27,7 +29,7 @@ pub enum Event {
     /// Device parameter records; slots 4..=7 are EQ, slot 1 is mic variable phase.
     DspState { input: u8, slot: u8, band: crate::dsp::Band },
     /// Levels in dBFS.
-    Meters { inputs: Vec<f64>, mixes: Vec<f64>, outputs: Vec<f64> },
+    Meters { inputs: [f64; METER_INPUTS.1 as usize], mixes: [f64; METER_MIXES.1 as usize], outputs: [f64; METER_OUTPUTS.1 as usize] },
     /// The saved settings differ from the device's. Nothing is saved or written until
     /// the UI answers with [`Cmd::Sync`].
     SyncNeeded { differences: Vec<String> },
@@ -35,6 +37,8 @@ pub enum Event {
     Ready,
     /// A sync finished; the string says what happened. The UI can show the controls.
     Synced(String),
+    /// A host-side operation failed without losing the device connection.
+    Error(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -276,13 +280,8 @@ impl<'a> Conn<'a> {
             eprintln!("idmix: not switching to the optical clock: no locked optical signal");
         } else {
             // shortcut: assumes the ALSA card id is "iD2"; look the card up by USB id if a second iD2 is connected.
-            let out = std::process::Command::new("amixer")
-                .args(["-q", "-c", "iD2", "cset", "name=Audient Clock Selector Clock Source", &source.to_string()])
-                .output();
-            match out {
-                Ok(o) if o.status.success() => {}
-                Ok(o) => eprintln!("idmix: amixer failed: {}", String::from_utf8_lossy(&o.stderr).trim()),
-                Err(e) => eprintln!("idmix: running amixer failed (is alsa-utils installed?): {e}"),
+            if let Err(e) = run_helper("amixer", &["-q", "-c", "iD2", "cset", "name=Audient Clock Selector Clock Source", &source.to_string()]) {
+                (self.emit)(Event::Error(format!("Changing the clock source failed: {e}")));
             }
         }
         // Re-read so the UI shows what the device actually uses.
@@ -312,14 +311,12 @@ impl<'a> Conn<'a> {
                     .and_then(|()| std::fs::rename(&tmp, &file))
             };
             if let Err(e) = r {
-                eprintln!("idmix: saving the sample rate for PipeWire failed: {e}");
+                (self.emit)(Event::Error(format!("Saving the sample rate for PipeWire failed: {e}")));
             }
         }
         let force = if rate == 48000 { 0 } else { rate };
-        match std::process::Command::new("pw-metadata").args(["-n", "settings", "0", "clock.force-rate", &force.to_string()]).output() {
-            Ok(o) if o.status.success() => {}
-            Ok(o) => eprintln!("idmix: pw-metadata failed: {}", String::from_utf8_lossy(&o.stderr).trim()),
-            Err(e) => eprintln!("idmix: running pw-metadata failed: {e}"),
+        if let Err(e) = run_helper("pw-metadata", &["-n", "settings", "0", "clock.force-rate", &force.to_string()]) {
+            (self.emit)(Event::Error(format!("Changing the sample rate failed: {e}")));
         }
         // PipeWire reopens the device asynchronously; the rate shows up on a later read.
         self.read(Ctl::SampleRate)
@@ -590,15 +587,54 @@ impl<'a> Conn<'a> {
     }
 }
 
+fn run_helper(program: &str, args: &[&str]) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+    // Runs on the device worker, but must also bound shutdown's join of that worker.
+    let mut child = Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).spawn()?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => return Err(std::io::Error::other(format!("{program} exited with {status}"))),
+            Ok(None) if Instant::now() < deadline => thread::sleep(POLL),
+            result => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(match result {
+                    Err(e) => e,
+                    _ => std::io::Error::new(std::io::ErrorKind::TimedOut, format!("{program} timed out")),
+                });
+            }
+        }
+    }
+}
+
+fn meter_group<const N: usize>(dev: &dyn Transport, group: u16) -> Res<[f64; N]> {
+    let mut raw = [0; N];
+    dev.meters(group, &mut raw)?;
+    Ok(raw.map(meter_db))
+}
+
 fn meters(dev: &dyn Transport) -> Res<Event> {
-    let db = |(group, n)| -> Res<Vec<f64>> { Ok(dev.meters(group, n)?.into_iter().map(meter_db).collect()) };
-    Ok(Event::Meters { inputs: db(METER_INPUTS)?, mixes: db(METER_MIXES)?, outputs: db(METER_OUTPUTS)? })
+    Ok(Event::Meters {
+        inputs: meter_group(dev, METER_INPUTS.0)?,
+        mixes: meter_group(dev, METER_MIXES.0)?,
+        outputs: meter_group(dev, METER_OUTPUTS.0)?,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    #[test]
+    fn host_helpers_report_failure_and_kill_a_hung_process() {
+        let failure = run_helper("sh", &["-c", "exit 7"]).unwrap_err();
+        assert!(failure.to_string().contains("exit status: 7"));
+        let timeout = run_helper("sleep", &["30"]).unwrap_err();
+        assert_eq!(timeout.kind(), std::io::ErrorKind::TimedOut);
+    }
 
     #[test]
     fn sync_ignores_mixer_floor_and_wire_rounding_but_preserves_level_and_sign() {

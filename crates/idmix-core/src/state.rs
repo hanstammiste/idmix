@@ -12,6 +12,29 @@ use crate::usb::Param;
 
 pub type Snapshot = HashMap<Param, Vec<u8>>;
 
+/// Host-only mono labels; never encoded as device parameters.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct ChannelNames(pub [String; crate::controls::MIXER_INPUTS as usize]);
+
+impl ChannelNames {
+    pub fn to_text(&self) -> String {
+        self.0.iter().enumerate().filter(|(_, name)| !name.is_empty())
+            .map(|(input, name)| format!("channel-name {input} {name}\n")).collect()
+    }
+
+    pub fn read_text(&mut self, text: &str) {
+        for line in text.lines() {
+            let mut fields = line.splitn(3, ' ');
+            if let (Some("channel-name"), Some(input), Some(name)) = (fields.next(), fields.next(), fields.next())
+                && let Ok(input) = input.parse::<usize>()
+                && let Some(slot) = self.0.get_mut(input)
+            {
+                *slot = name.trim().to_owned();
+            }
+        }
+    }
+}
+
 /// `$XDG_CONFIG_HOME/idmix` (or `~/.config/idmix`).
 pub fn config_dir() -> Option<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME")
@@ -79,6 +102,18 @@ pub fn save(serial: &str, s: &Snapshot) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_channel_names_round_trip_independently() {
+        let mut names = ChannelNames::default();
+        names.0[0] = "Voice".into();
+        names.0[1] = "Guitar – DI".into();
+        let mut restored = ChannelNames::default();
+        restored.read_text(&names.to_text());
+        assert_eq!(restored, names);
+        restored.read_text("channel-name 999 invalid\nchannel-name nope invalid\n");
+        assert_eq!(restored, names);
+    }
 
     #[test]
     fn unset_compressor_ratios_are_not_restorable() {

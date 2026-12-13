@@ -49,13 +49,14 @@ struct StripW {
     root: gtk::Box,
     name: gtk::Label,
     sub: gtk::Label,
+    badge: gtk::Label,
     link: Option<gtk::ToggleButton>,
     pan: Option<gtk::Scale>,
     mute: Option<gtk::ToggleButton>,
     solo: Option<gtk::ToggleButton>,
     fader: gtk::Scale,
     value: gtk::Label,
-    reverb: Option<gtk::Adjustment>,
+    reverb: Option<(gtk::Adjustment, gtk::Box)>,
     input: usize,
 }
 
@@ -74,6 +75,8 @@ struct State {
     linked: [bool; PAIRS],
     /// Custom pair names; empty = default.
     names: [String; PAIRS],
+    mono_names: idmix_core::state::ChannelNames,
+    loopback_virtual: i32,
 }
 
 type LinkChanged = Box<dyn Fn(usize, bool)>;
@@ -93,6 +96,9 @@ pub struct Mixer {
     updating: Cell<bool>,
     /// Active optical channels; Dig pairs beyond them carry nothing and are hidden.
     optical: Cell<u8>,
+    dsp_available: Cell<bool>,
+    talkback: Cell<Option<usize>>,
+    loopback: Cell<Option<usize>>,
     /// Where the state is saved; None until a device is connected and its state adopted.
     file: RefCell<Option<PathBuf>>,
     dirty: Cell<bool>,
@@ -158,6 +164,9 @@ impl State {
     }
 
     fn channel_name(&self, input: usize) -> String {
+        if !self.mono_names.0[input].is_empty() {
+            return self.mono_names.0[input].clone();
+        }
         let q = input / 2;
         if !self.names[q].is_empty() {
             return format!("{} {}", self.names[q], if input.is_multiple_of(2) { "L" } else { "R" });
@@ -189,11 +198,14 @@ impl State {
         for (q, n) in self.names.iter().enumerate().filter(|(_, n)| !n.is_empty()) {
             let _ = writeln!(out, "name {q} {n}");
         }
+        out.push_str(&self.mono_names.to_text());
+        let _ = writeln!(out, "loopback-virtual {}", self.loopback_virtual);
         out
     }
 
     /// Applies a saved file on top of `self`; unknown or malformed lines are skipped.
     fn read_text(&mut self, text: &str) {
+        self.mono_names.read_text(text);
         self.solo = [false; INPUTS];
         for line in text.lines() {
             let mut f = line.splitn(3, ' ');
@@ -211,6 +223,11 @@ impl State {
                     })();
                     if let Some((m, i, s)) = parsed.filter(|(m, i, _)| *m <= REVERB && *i < INPUTS) {
                         self.strips[m][i] = s;
+                    }
+                }
+                (Some("loopback-virtual"), Some(value), None) => {
+                    if let Ok(value @ (12 | 14 | 16)) = value.parse::<i32>() {
+                        self.loopback_virtual = value;
                     }
                 }
                 (Some("solo"), Some(i), None) => {
@@ -243,6 +260,8 @@ impl Mixer {
                 solo: [false; INPUTS],
                 linked: [true; PAIRS],
                 names: Default::default(),
+                mono_names: Default::default(),
+                loopback_virtual: 12,
             }),
             coeffs: RefCell::default(),
             recent: RefCell::default(),
@@ -251,6 +270,9 @@ impl Mixer {
             masters: RefCell::default(),
             updating: Cell::new(false),
             optical: Cell::new(8),
+            dsp_available: Cell::new(true),
+            talkback: Cell::new(None),
+            loopback: Cell::new(None),
             file: RefCell::default(),
             dirty: Cell::new(false),
             link_changed: RefCell::default(),
@@ -403,6 +425,8 @@ impl Mixer {
             }
             st.solo = saved.solo;
             st.names = saved.names;
+            st.mono_names = saved.mono_names;
+            st.loopback_virtual = saved.loopback_virtual;
             for q in 0..PAIRS {
                 // Unlinked is only a view; linked must match the device's hard left/right.
                 st.linked[q] = saved.linked[q] && Self::looks_linked(&st, q);
@@ -463,9 +487,20 @@ impl Mixer {
         let show = |w: &StripW, s: Strip, name: String, sub: String, solo: bool| {
             w.name.set_label(&name);
             w.sub.set_label(&sub);
+            let contains = |input: usize| if linked { input / 2 == q } else { input == w.input };
+            let talkback = self.talkback.get().is_some_and(contains);
+            let loopback = self.loopback.get().is_some_and(|pair| w.input / 2 == pair);
+            w.badge.set_label(match (talkback, loopback) {
+                (true, true) => "Talkback · Loopback",
+                (true, false) => "Talkback",
+                (false, true) => "Loopback",
+                _ => "",
+            });
             w.fader.set_value(crate::taper::pos(s.level, FADER_MAX));
             w.value.set_label(&crate::taper::text(s.level, 1));
-            if let Some(a) = &w.reverb {
+            if let Some((a, control)) = &w.reverb {
+                control.set_sensitive(self.dsp_available.get());
+                control.set_tooltip_text(Some("Comfort Reverb is unavailable above 96 kHz"));
                 a.set_value(crate::taper::pos(st.strips[REVERB][w.input].level, FADER_MAX));
             }
             if let Some(l) = &w.link {
@@ -485,6 +520,11 @@ impl Mixer {
         let boards = pairs.iter().map(|p| &p[q]).enumerate().chain(reverb.get(q).map(|p| (REVERB, p)));
         for (mix, w) in boards {
             let (a, b) = (st.strips[mix][2 * q], st.strips[mix][2 * q + 1]);
+            let gated = (mix == REVERB || q == PAIRS - 1) && !self.dsp_available.get();
+            for strip in std::iter::once(&w.stereo).chain(&w.members) {
+                strip.root.set_sensitive(!gated);
+                strip.root.set_tooltip_text(gated.then_some("Comfort Reverb is unavailable above 96 kHz"));
+            }
             w.stereo.root.set_visible(linked && present);
             let sub = if renamed { MIXER_PAIRS[q].to_owned() } else { "stereo".to_owned() };
             show(&w.stereo, a, st.pair_name(q), sub, st.solo[2 * q]);
@@ -610,27 +650,68 @@ impl Mixer {
         self.refresh_all();
     }
 
-    fn rename(&self, q: usize, name: &str) {
-        self.state.borrow_mut().names[q] = name.trim().replace('\n', " ");
+    pub fn loopback_virtual(&self) -> i32 {
+        self.state.borrow().loopback_virtual
+    }
+
+    pub fn remember_loopback_virtual(&self, source: i32) {
+        let mut state = self.state.borrow_mut();
+        if state.loopback_virtual != source {
+            state.loopback_virtual = source;
+            self.dirty.set(true);
+        }
+    }
+
+    pub fn set_dsp_available(&self, available: bool) {
+        self.dsp_available.set(available);
+        self.refresh_all();
+    }
+
+    pub fn set_marker(&self, ctl: Ctl, value: i32) {
+        match ctl {
+            Ctl::TalkbackSource => self.talkback.set(usize::try_from(value).ok().filter(|&i| i < 10)),
+            Ctl::Route(6) => {
+                self.loopback.set(match value { 12 => Some(5), 14 => Some(6), 16 => Some(7), _ => None });
+                if matches!(value, 12 | 14 | 16) { self.remember_loopback_virtual(value); }
+            }
+            _ => return,
+        }
+        self.refresh_all();
+    }
+
+    pub fn channel_name(&self, input: usize) -> String {
+        self.state.borrow().channel_name(input)
+    }
+
+    fn rename(&self, q: usize, mono: Option<usize>, name: &str) {
+        let name = name.trim().replace(['\n', '\r'], " ");
+        let mut state = self.state.borrow_mut();
+        if let Some(input) = mono {
+            state.mono_names.0[input] = name;
+        } else {
+            state.names[q] = name;
+        }
+        drop(state);
         self.dirty.set(true);
         self.refresh_pair(q);
     }
 
-    /// Double-clicking a strip's name renames its pair (in every mix); empty restores the default.
-    fn renamable(self: &Rc<Self>, q: usize, name: &gtk::Label) {
+    /// Names are shared across mixes; mono labels remain independent of the stereo name.
+    fn renamable(self: &Rc<Self>, q: usize, mono: Option<usize>, name: &gtk::Label) {
         let entry = gtk::Entry::builder().placeholder_text(MIXER_PAIRS[q]).build();
         let pop = gtk::Popover::builder().child(&entry).build();
         pop.set_parent(name);
         let (me, p) = (self.clone(), pop.clone());
         entry.connect_activate(move |e| {
-            me.rename(q, &e.text());
+            me.rename(q, mono, &e.text());
             p.popdown();
         });
         let click = gtk::GestureClick::new();
         let (me, e) = (self.clone(), entry.clone());
         click.connect_pressed(move |_, n, _, _| {
             if n == 2 {
-                e.set_text(&me.state.borrow().names[q]);
+                let state = me.state.borrow();
+                e.set_text(if let Some(input) = mono { &state.mono_names.0[input] } else { &state.names[q] });
                 pop.popup();
             }
         });
@@ -659,9 +740,12 @@ impl Mixer {
         container.append(&adw::Clamp::builder().maximum_size(150).tightening_threshold(150).width_request(92).hexpand(false).child(&root).build());
         let name = gtk::Label::builder().css_classes(["name"]).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(12).build();
         let sub = gtk::Label::builder().css_classes(["sub"]).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(13).build();
-        self.renamable(q, &name);
+        self.renamable(q, (inputs.len() == 1).then_some(inputs[0]), &name);
         root.append(&name);
         root.append(&sub);
+        let badge = gtk::Label::builder().css_classes(["sub"]).height_request(16).build();
+        badge.set_tooltip_text(Some("Assigned Talkback input or active Virtual Thru loopback source"));
+        root.append(&badge);
         root.append(&extras(inputs, &container));
         let link = with_link.then(|| toggle("Stereo", "Stereo pair (applies to every mix)", "chip"));
         if let Some(l) = &link {
@@ -746,7 +830,9 @@ impl Mixer {
         });
         let reverb = (mix != REVERB && inputs[0] < REVERB_INPUTS).then(|| {
             let adj = gtk::Adjustment::new(0.0, 0.0, 100.0, 0.5, 5.0, 0.0);
-            root.append(&crate::strip_controls::reverb(&adj));
+            let control = crate::strip_controls::reverb(&adj);
+            control.set_sensitive(self.dsp_available.get());
+            root.append(&control);
             let me = self.clone();
             adj.connect_value_changed(move |a| {
                 if me.updating.get() {
@@ -758,12 +844,12 @@ impl Mixer {
                 }
                 me.refresh_pair(q);
             });
-            adj
+            (adj, control)
         });
         if mix != REVERB && reverb.is_none() {
             root.append(&gtk::Box::builder().height_request(28).build());
         }
-        StripW { root: container, name, sub, link, pan, mute, solo, fader: f, value, reverb, input: inputs[0] }
+        StripW { root: container, name, sub, badge, link, pan, mute, solo, fader: f, value, reverb, input: inputs[0] }
     }
 
     /// A pair's strips in one mix, appended to `board`.
@@ -923,7 +1009,7 @@ mod tests {
     use super::*;
 
     fn state() -> State {
-        State { strips: [[OFF; INPUTS]; MIXES + 1], solo: [false; INPUTS], linked: [true; PAIRS], names: Default::default() }
+        State { strips: [[OFF; INPUTS]; MIXES + 1], solo: [false; INPUTS], linked: [true; PAIRS], names: Default::default(), mono_names: Default::default(), loopback_virtual: 12 }
     }
 
     #[test]
@@ -933,9 +1019,15 @@ mod tests {
         s.solo[10] = true;
         s.linked[2] = false;
         s.names[5] = "Spotify & Discord".into();
+        s.mono_names.0[10] = "Music".into();
+        s.mono_names.0[11] = "Chat".into();
+        s.loopback_virtual = 16;
         let mut back = state();
         back.read_text(&s.to_text());
-        assert!(back.strips == s.strips && back.solo == s.solo && back.linked == s.linked && back.names == s.names);
+        assert!(back.strips == s.strips && back.solo == s.solo && back.linked == s.linked && back.names == s.names && back.mono_names == s.mono_names);
+        assert_eq!(back.channel_name(10), "Music");
+        assert_eq!(back.channel_name(11), "Chat");
+        assert_eq!(back.loopback_virtual, 16);
     }
 
     #[test]
@@ -945,6 +1037,7 @@ mod tests {
             state: RefCell::new(state()), coeffs: RefCell::default(), recent: RefCell::default(),
             pairs: RefCell::default(), reverb_rows: RefCell::default(), masters: RefCell::default(),
             updating: Cell::new(false), optical: Cell::new(8),
+            dsp_available: Cell::new(true), talkback: Cell::new(None), loopback: Cell::new(None),
             file: RefCell::new(Some(PathBuf::from("unused.mixer"))),
             dirty: Cell::new(true), link_changed: RefCell::default(), mix_buttons: RefCell::default(),
         };
@@ -961,6 +1054,7 @@ mod tests {
             tx, state: RefCell::new(state()), coeffs: RefCell::default(), recent: RefCell::default(),
             pairs: RefCell::default(), reverb_rows: RefCell::default(), masters: RefCell::default(),
             updating: Cell::new(false), optical: Cell::new(8), file: RefCell::default(),
+            dsp_available: Cell::new(true), talkback: Cell::new(None), loopback: Cell::new(None),
             dirty: Cell::new(false), link_changed: RefCell::default(), mix_buttons: RefCell::default(),
         };
         mixer.state.borrow_mut().solo[3] = true;

@@ -179,7 +179,7 @@ impl Transport for DemoDevice {
         Ok(change[..usize::from(len).min(4)].to_vec())
     }
 
-    fn meters(&self, group: u16, count: u16) -> Result<Vec<u16>> {
+    fn meters(&self, group: u16, levels: &mut [u16]) -> Result<()> {
         let t = self.start.elapsed().as_secs_f64();
         let amplitude = |db: f64| 10.0_f64.powf(db / 20.0);
         let beat = (t * 2.0).fract();
@@ -201,15 +201,16 @@ impl Transport for DemoDevice {
                 *level = power.sqrt() * amplitude(state.value(Ctl::MixMaster(ch as u8)).as_f64());
             }
         }
-        Ok((0..usize::from(count)).map(|ch| {
+        for (ch, meter) in levels.iter_mut().enumerate() {
             let level = match group {
                 0 => inputs.get(ch).copied().unwrap_or(0.0),
                 1 => mixes.get(ch).copied().unwrap_or(0.0),
                 2 if ch < 6 => mixes[ch % 2],
                 _ => 0.0,
             };
-            (level * f64::from(u16::MAX)).round().clamp(0.0, f64::from(u16::MAX)) as u16
-        }).collect())
+            *meter = (level * f64::from(u16::MAX)).round().clamp(0.0, f64::from(u16::MAX)) as u16;
+        }
+        Ok(())
     }
 
     fn serial(&self) -> Option<&str> {
@@ -278,10 +279,8 @@ mod tests {
     #[test]
     fn meters_follow_main_sends_not_listening_volume() {
         let dev = DemoDevice::default();
-        for (group, count) in [METER_INPUTS, METER_MIXES, METER_OUTPUTS] {
-            assert_eq!(dev.meters(group, count).unwrap().len(), usize::from(count));
-        }
-        let inputs = dev.meters(0, 18).unwrap();
+        let mut inputs = [0; METER_INPUTS.1 as usize];
+        dev.meters(METER_INPUTS.0, &mut inputs).unwrap();
         for ch in [10, 11] {
             assert!((-21.0..=-5.0).contains(&meter_db(inputs[ch])));
         }
@@ -293,8 +292,12 @@ mod tests {
                 dev.set(ctl.param(), &ctl.kind().encode(Value::Real(-128.0))).unwrap();
             }
         }
-        assert_eq!(dev.meters(1, 8).unwrap(), vec![0; 8]);
-        assert_eq!(dev.meters(2, 6).unwrap(), vec![0; 6]);
+        let mut mixes = [u16::MAX; METER_MIXES.1 as usize];
+        let mut outputs = [u16::MAX; METER_OUTPUTS.1 as usize];
+        dev.meters(METER_MIXES.0, &mut mixes).unwrap();
+        dev.meters(METER_OUTPUTS.0, &mut outputs).unwrap();
+        assert_eq!(mixes, [0; METER_MIXES.1 as usize]);
+        assert_eq!(outputs, [0; METER_OUTPUTS.1 as usize]);
     }
 
     #[test]

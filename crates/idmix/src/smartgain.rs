@@ -7,6 +7,13 @@ use std::time::{Duration, Instant};
 use adw::prelude::*;
 use gtk::glib;
 
+pub fn result_summary(selected: [bool; 2], results: [i32; 2]) -> String {
+    let assigned = selected.iter().filter(|&&on| on).count();
+    let successful = selected.iter().zip(results).filter(|(on, result)| **on && *result == 1).count();
+    format!("Assigned: {assigned} · Successful: {successful} · Unsuccessful: {} · Unassigned: {}",
+        assigned - successful, selected.len() - assigned)
+}
+
 pub struct Panel {
     pub root: gtk::Box,
     pub settings: gtk::Box,
@@ -173,5 +180,16 @@ impl Panel {
     pub fn hide(&self) {
         self.stop_timer();
         self.root.set_visible(false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn summary_ignores_results_for_unassigned_inputs() {
+        assert_eq!(super::result_summary([true, false], [2, 1]),
+            "Assigned: 1 · Successful: 0 · Unsuccessful: 1 · Unassigned: 1");
+        assert_eq!(super::result_summary([true, true], [1, 1]),
+            "Assigned: 2 · Successful: 2 · Unsuccessful: 0 · Unassigned: 0");
     }
 }

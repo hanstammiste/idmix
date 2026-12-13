@@ -40,6 +40,8 @@
 9. **Packaging**: README screenshots, AUR package, then Flathub. (Published: github.com/hanstammiste/idmix; the full dev history stays on the local branch `history-private`.)
 
 ## Next session
+- Parity quick win 6: optional Preamp Trim visibility and first-use explanation remain; About/menu, status-to-Settings, global SmartGain and the other no-write quick wins are implemented and demo-verified.
+- SmartGain's initial hardware SMART arming state still needs a safe readback mapping; named selection, bulk selection and result counts are implemented.
 - Parity with the vendor app is tracked in `docs/PARITY.md` (feature table, quick wins, what needs device writes).
 - Console page is the Mixer too: the input row follows the selected mix (Main / A / B / Reverb
   sends, selector at the right), outputs and monitor rows below. First version for Stelf's

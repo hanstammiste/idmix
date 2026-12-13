@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use idmix_core::controls::MIC_INPUTS;
@@ -52,6 +53,24 @@ struct PhaseEditor {
     graph: gtk::DrawingArea,
 }
 
+const SAVE_DELAY: Duration = Duration::from_millis(300);
+
+#[derive(Default)]
+struct PendingSave {
+    deadline: Option<Instant>,
+}
+
+impl PendingSave {
+    fn mark(&mut self, now: Instant) {
+        // Keep the first deadline so a continuous drag still reaches disk regularly.
+        self.deadline.get_or_insert(now + SAVE_DELAY);
+    }
+
+    fn due(&self, now: Instant) -> bool {
+        self.deadline.is_some_and(|deadline| now >= deadline)
+    }
+}
+
 pub struct Eq {
     tx: Sender<Cmd>,
     bands: RefCell<[[Band; 4]; INPUTS]>,
@@ -60,6 +79,7 @@ pub struct Eq {
     selected: [Cell<usize>; INPUTS],
     ranges: [Cell<f64>; INPUTS],
     file: RefCell<Option<PathBuf>>,
+    pending_save: RefCell<PendingSave>,
     editors: RefCell<Vec<Editor>>,
     phase: [Cell<(f64, bool)>; INPUTS],
     phase_on: [Cell<bool>; INPUTS],
@@ -155,7 +175,7 @@ impl Eq {
             enabled: std::array::from_fn(|_| std::array::from_fn(|_| Cell::new(true))),
             on: Default::default(), selected: Default::default(),
             ranges: std::array::from_fn(|_| Cell::new(12.0)),
-            file: RefCell::default(), editors: RefCell::default(),
+            file: RefCell::default(), pending_save: RefCell::default(), editors: RefCell::default(),
             phase: std::array::from_fn(|_| Cell::new((90.0, true))),
             phase_on: Default::default(), polarity: Default::default(), loading: Cell::new(false),
             linked: Default::default(),
@@ -243,7 +263,9 @@ impl Eq {
     }
 
     pub fn detach(&self) {
+        self.flush();
         self.file.borrow_mut().take();
+        self.pending_save.borrow_mut().deadline = None;
     }
 
     pub fn load_demo(&self) {
@@ -258,8 +280,8 @@ impl Eq {
 
     /// Loads the saved comparison copy without uploading anything.
     pub fn attach(&self, serial: &str) {
+        self.detach();
         self.load_text("");
-        self.file.borrow_mut().take();
         self.has_saved.set(false);
         self.resolved.set(false);
         *self.device_bands.borrow_mut() = [[None; 4]; INPUTS];
@@ -425,7 +447,18 @@ impl Eq {
         }
     }
     fn save(&self) {
-        if !self.writable.get() { return; }
+        if self.writable.get() && self.file.borrow().is_some() {
+            self.pending_save.borrow_mut().mark(Instant::now());
+        }
+    }
+
+    pub fn save_if_due(&self) {
+        let due = self.pending_save.borrow().due(Instant::now());
+        if due { self.flush(); }
+    }
+
+    pub fn flush(&self) {
+        if !self.writable.get() || self.pending_save.borrow().deadline.is_none() { return; }
         let file = self.file.borrow();
         let Some(path) = file.as_ref() else { return };
         let mut out = String::new();
@@ -442,7 +475,13 @@ impl Eq {
         let result = std::fs::create_dir_all(path.parent().expect("EQ file has a parent"))
             .and_then(|()| std::fs::write(&tmp, out))
             .and_then(|()| std::fs::rename(&tmp, path));
-        if let Err(e) = result { eprintln!("idmix: saving the EQ failed: {e}"); }
+        match result {
+            Ok(()) => self.pending_save.borrow_mut().deadline = None,
+            Err(e) => {
+                eprintln!("idmix: saving the EQ failed: {e}");
+                self.pending_save.borrow_mut().deadline = Some(Instant::now() + SAVE_DELAY);
+            }
+        }
     }
     fn refresh(&self) {
         self.loading.set(true);
@@ -1013,6 +1052,23 @@ mod tests {
     use super::*;
 
     fn eq() -> Rc<Eq> { Eq::new(std::sync::mpsc::channel().0) }
+    #[test]
+    fn saves_coalesce_without_starving_during_a_continuous_drag() {
+        let start = Instant::now();
+        let mut pending = PendingSave::default();
+        assert!(!pending.due(start));
+        pending.mark(start);
+        pending.mark(start + Duration::from_millis(200));
+        pending.mark(start + Duration::from_millis(299));
+        assert!(!pending.due(start + Duration::from_millis(299)));
+        assert!(pending.due(start + SAVE_DELAY));
+        pending.deadline = None;
+        assert!(!pending.due(start + Duration::from_secs(1)));
+        pending.mark(start + Duration::from_secs(1));
+        assert!(!pending.due(start + Duration::from_millis(1299)));
+        assert!(pending.due(start + Duration::from_millis(1300)));
+    }
+
 
     #[test]
     fn sync_ignores_record_quantisation_but_keeps_real_band_changes() {
