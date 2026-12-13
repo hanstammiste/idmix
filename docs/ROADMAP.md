@@ -40,6 +40,7 @@
 9. **Packaging**: README screenshots, AUR package, then Flathub. (Published: github.com/hanstammiste/idmix; the full dev history stays on the local branch `history-private`.)
 
 ## Next session
+- Parity with the vendor app is tracked in `docs/PARITY.md` (feature table, quick wins, what needs device writes).
 - Console page is the Mixer too: the input row follows the selected mix (Main / A / B / Reverb
   sends, selector at the right), outputs and monitor rows below. First version for Stelf's
   feedback.  Rows grow with the window; the fader taper is console-like (0 dB at 80 % of the travel).
