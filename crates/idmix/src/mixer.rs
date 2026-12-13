@@ -88,7 +88,7 @@ pub struct Mixer {
     /// Strips per fader mix, and the reverb-send strips.
     pairs: RefCell<Vec<Vec<PairW>>>,
     reverb_rows: RefCell<Vec<PairW>>,
-    masters: RefCell<Vec<gtk::Scale>>,
+    masters: RefCell<Vec<(usize, gtk::Scale)>>,
     /// Set while widgets are updated from state, so their signals don't write.
     updating: Cell<bool>,
     /// Active optical channels; Dig pairs beyond them carry nothing and are hidden.
@@ -107,7 +107,7 @@ fn fader(max: f64) -> gtk::Scale {
     s.set_inverted(true);
     s.add_css_class("fader");
     s.add_css_class("small");
-    s.set_size_request(-1, 128);
+    s.set_size_request(-1, 96);
     s.set_vexpand(true);
     crate::taper::marks(&s, max);
     crate::wheel::attach(&s, crate::wheel::Kind::Mix, FLOOR_DB, max,
@@ -526,8 +526,8 @@ impl Mixer {
 
     fn refresh_masters(&self) {
         self.updating.set(true);
-        for (mix, s) in self.masters.borrow().iter().enumerate() {
-            s.set_value(crate::taper::pos(self.coeff(Ctl::MixMaster(2 * mix as u8)), 0.0));
+        for (mix, s) in self.masters.borrow().iter() {
+            s.set_value(crate::taper::pos(self.coeff(Ctl::MixMaster(2 * (*mix as u8))), 0.0));
         }
         self.updating.set(false);
     }
@@ -712,7 +712,7 @@ impl Mixer {
         // Every strip's fader sits at the same baseline (the master has no link or M/S rows).
         let row = gtk::Box::builder().spacing(4).halign(gtk::Align::Center).vexpand(true).build();
         let f = fader(FADER_MAX);
-        meter.set_content_height(128);
+        meter.set_content_height(96);
         meter.set_valign(gtk::Align::Fill);
         row.append(&f);
         row.append(&meter);
@@ -798,34 +798,42 @@ impl Mixer {
     /// The master strip of a fader mix (Main's isn't adjustable, as in the vendor app).
     fn master(self: &Rc<Self>, mix: usize, board: &gtk::Box, mix_meter: &dyn Fn(usize, usize) -> gtk::DrawingArea) {
         let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).css_classes(["strip", "master"]).build();
-        root.append(&gtk::Label::builder().label(["Main", "Mix A", "Mix B"][mix]).css_classes(["name"]).build());
-        root.append(&gtk::Label::builder().label("master").css_classes(["sub"]).build());
+        root.append(&gtk::Label::builder().label(["Main out", "Mix A", "Mix B"][mix]).css_classes(["name"]).build());
+        root.append(&gtk::Label::builder().label(if mix == MAIN { "fixed" } else { "master" }).css_classes(["sub"]).build());
+        if mix == MAIN {
+            root.set_tooltip_text(Some("Main master level is fixed on the iD2"));
+        }
         // Match the input strips' tool, link, pan and M/S rows.
         root.append(&gtk::Box::builder().height_request(100).build());
         let row = gtk::Box::builder().spacing(4).halign(gtk::Align::Center).vexpand(true).build();
-        let f = fader(0.0);
-        f.set_sensitive(mix != MAIN);
-        row.append(&f);
+        let f = (mix != MAIN).then(|| fader(0.0));
+        if let Some(f) = &f {
+            row.append(f);
+        }
         for side in 0..2 {
             let m = mix_meter(2 * mix + side, 2 * mix + side);
-            m.set_content_height(128);
+            m.set_content_height(96);
             row.append(&m);
         }
         root.append(&row);
-        let value = gtk::Label::builder().css_classes(["value"]).build();
-        root.append(&value);
-        let (me, v) = (self.clone(), value.clone());
-        f.connect_value_changed(move |f| {
-            let db = quantise(crate::taper::db(f.value(), 0.0));
-            v.set_label(&crate::taper::text(db, 1));
-            if !me.updating.get() {
-                me.send(Ctl::MixMaster(2 * mix as u8), db);
-                me.send(Ctl::MixMaster(2 * mix as u8 + 1), db);
-            }
-        });
+        if let Some(f) = f {
+            let value = gtk::Label::builder().css_classes(["value"]).build();
+            root.append(&value);
+            let me = self.clone();
+            f.connect_value_changed(move |f| {
+                let db = quantise(crate::taper::db(f.value(), 0.0));
+                value.set_label(&crate::taper::text(db, 1));
+                if !me.updating.get() {
+                    me.send(Ctl::MixMaster(2 * mix as u8), db);
+                    me.send(Ctl::MixMaster(2 * mix as u8 + 1), db);
+                }
+            });
+            self.masters.borrow_mut().push((mix, f));
+        } else {
+            root.append(&gtk::Label::builder().label("Read only").css_classes(["sub"]).build());
+        }
         root.append(&gtk::Box::builder().height_request(28).build());
         board.append(&root);
-        self.masters.borrow_mut().push(f);
     }
 
     /// Only the selected mix occupies the Console's inputs row.
@@ -835,16 +843,16 @@ impl Mixer {
         meter: &dyn Fn(usize, usize) -> gtk::DrawingArea,
         mix_meter: &dyn Fn(usize, usize) -> gtk::DrawingArea,
         extras: &dyn Fn(&'static [usize], &gtk::Box) -> gtk::Box,
-    ) -> (gtk::Box, gtk::Box) {
+    ) -> (gtk::Box, gtk::Box, gtk::Box) {
         let stack = gtk::Stack::builder().hhomogeneous(false).vhomogeneous(false).hexpand(true).build();
-        let rail = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).margin_start(8).build();
+        let selector = gtk::Box::builder().css_classes(["linked", "mix-selector"]).build();
         let reverb_settings = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
         let mut all_pairs = Vec::new();
         let mut group: Option<gtk::ToggleButton> = None;
         for m in 0..=REVERB {
             let name = if m == REVERB { "Reverb sends" } else { MIX_NAMES[m] };
             let section = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
-            let board = gtk::Box::builder().margin_end(12).css_classes(["board", ["board-main", "board-a", "board-b", "board-reverb"][m]]).build();
+            let board = gtk::Box::builder().css_classes(["board", ["board-main", "board-a", "board-b", "board-reverb"][m]]).build();
             let n = if m == REVERB { REVERB_INPUTS / 2 } else { PAIRS };
             let pairs: Vec<PairW> = (0..n).map(|q| self.pair(m, q, &board, meter, extras)).collect();
             if m == REVERB {
@@ -854,7 +862,7 @@ impl Mixer {
                 all_pairs.push(pairs);
             }
             // Keep the overflow scrollbar exposed, with its own space below the strips.
-            let scroll = gtk::ScrolledWindow::builder().child(&board).overlay_scrolling(false).vscrollbar_policy(gtk::PolicyType::Never).hexpand(true).vexpand(true).height_request(360).propagate_natural_height(true).build();
+            let scroll = gtk::ScrolledWindow::builder().child(&board).overlay_scrolling(false).vscrollbar_policy(gtk::PolicyType::Never).hexpand(true).vexpand(true).height_request(288).propagate_natural_height(true).build();
             crate::strip_controls::horizontal_scroll(&board, &scroll);
             crate::strip_controls::horizontal_scroll(wheel_host, &scroll);
             section.append(&scroll);
@@ -865,7 +873,7 @@ impl Mixer {
             let label = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             label.append(&gtk::Box::builder().css_classes([["line-main", "line-a", "line-b", "line-reverb"][m], "swatch"]).valign(gtk::Align::Center).build());
             label.append(&gtk::Label::new(Some(name)));
-            let b = gtk::ToggleButton::builder().child(&label).tooltip_text(name).css_classes(["railbutton"]).build();
+            let b = gtk::ToggleButton::builder().child(&label).tooltip_text(name).build();
             b.set_group(group.as_ref());
             group.get_or_insert_with(|| b.clone());
             let st = stack.clone();
@@ -874,18 +882,17 @@ impl Mixer {
                     st.set_visible_child_name(&m.to_string());
                 }
             });
-            rail.append(&b);
+            selector.append(&b);
             self.mix_buttons.borrow_mut().push(b);
         }
         if let Some(b) = &group { b.set_active(true); }
         let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         body.set_vexpand(true);
         body.append(&stack);
-        body.append(&rail);
         *self.pairs.borrow_mut() = all_pairs;
         self.refresh_all();
         self.refresh_masters();
-        (body, reverb_settings)
+        (body, reverb_settings, selector)
     }
 }
 

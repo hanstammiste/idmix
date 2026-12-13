@@ -925,7 +925,7 @@ fn output_fader(ui: &Rc<Ui>, title: &str, outputs: &'static [u8], meters: &[usiz
     f.set_inverted(true);
     f.add_css_class("fader");
     f.add_css_class("small");
-    f.set_size_request(-1, 128);
+    f.set_size_request(-1, 96);
     f.set_vexpand(true);
     let (u, v) = (ui.clone(), value.clone());
     f.connect_value_changed(move |s| {
@@ -939,7 +939,7 @@ fn output_fader(ui: &Rc<Ui>, title: &str, outputs: &'static [u8], meters: &[usiz
     row.append(&f);
     for &i in meters {
         let m = meter_widget(ui, MeterGroup::Outputs, i, i, gtk::Orientation::Vertical);
-        m.set_content_height(128);
+        m.set_content_height(96);
         row.append(&m);
     }
     col.append(&row);
@@ -957,7 +957,7 @@ fn output_fader(ui: &Rc<Ui>, title: &str, outputs: &'static [u8], meters: &[usiz
     col
 }
 
-fn monitor_row(ui: &Rc<Ui>) -> gtk::Box {
+fn monitor_row(ui: &Rc<Ui>, header: &gtk::Box) -> gtk::Box {
     let top = gtk::Box::new(gtk::Orientation::Horizontal, 24);
 
     // A console-style fader with a dB scale, beside the level as one big number and the keys.
@@ -967,7 +967,7 @@ fn monitor_row(ui: &Rc<Ui>) -> gtk::Box {
     fader.set_orientation(gtk::Orientation::Vertical);
     fader.set_inverted(true);
     fader.add_css_class("fader");
-    fader.set_size_request(-1, 128);
+    fader.set_size_request(-1, 96);
     fader.set_vexpand(true);
     taper::marks(&fader, 0.0);
     wheel::attach(&fader, wheel::Kind::Volume, controls::FLOOR_DB, 0.0, fader_db, fader_pos);
@@ -998,7 +998,7 @@ fn monitor_row(ui: &Rc<Ui>) -> gtk::Box {
     fader_row.append(&fader);
     for i in 0..2 {
         let m = meter_widget(ui, MeterGroup::Outputs, i, i, gtk::Orientation::Vertical);
-        m.set_content_height(128);
+        m.set_content_height(96);
         fader_row.append(&m);
     }
     left.append(&fader_row);
@@ -1029,7 +1029,7 @@ fn monitor_row(ui: &Rc<Ui>) -> gtk::Box {
     combo(ui, &g, "Channel", Ctl::MonoChannel, controls::MONO_CHANNELS);
     switch(ui, &g, "Mid/side", Ctl::MidSide);
     let popover = gtk::Popover::builder().child(&settings).build();
-    top.append(&gtk::MenuButton::builder().label("Monitor settings").popover(&popover).valign(gtk::Align::Start).build());
+    header.append(&gtk::MenuButton::builder().label("Monitor settings").popover(&popover).build());
     top
 }
 
@@ -1267,8 +1267,8 @@ fn processing(ui: &Rc<Ui>, a: u8) -> gtk::Box {
     panel
 }
 
-fn inputs_row(ui: &Rc<Ui>, wheel_host: &gtk::Box) -> gtk::Box {
-    let (row, reverb) = ui.mixer.page(
+fn inputs_row(ui: &Rc<Ui>, wheel_host: &gtk::Box, header: &gtk::Box) -> gtk::Box {
+    let (row, reverb, selector) = ui.mixer.page(
         wheel_host,
         &|a, b| meter_widget(ui, MeterGroup::Inputs, a, b, gtk::Orientation::Vertical),
         &|a, b| meter_widget(ui, MeterGroup::Mixes, a, b, gtk::Orientation::Vertical),
@@ -1315,6 +1315,7 @@ fn inputs_row(ui: &Rc<Ui>, wheel_host: &gtk::Box) -> gtk::Box {
         },
     );
     reverb_group(ui, &reverb);
+    header.append(&selector);
     row
 }
 
@@ -1324,24 +1325,23 @@ fn console_page(ui: &Rc<Ui>) -> gtk::Stack {
         .margin_start(12).margin_end(12).build();
     let mut rows = Vec::new();
     for label in ["INPUTS", "OUTPUTS", "MONITOR"] {
-        if label != "INPUTS" {
-            board.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        }
-        let row = gtk::Box::builder().spacing(12).css_classes(["console-row"]).build();
-        let content = if label == "INPUTS" { inputs_row(ui, &row) }
+        let header = gtk::Box::builder().spacing(12).css_classes(["console-header"]).build();
+        header.append(&gtk::Label::builder().label(label).xalign(0.0).css_classes(["small-label"]).build());
+        header.append(&gtk::Separator::builder().orientation(gtk::Orientation::Horizontal)
+            .hexpand(true).valign(gtk::Align::Center).build());
+        let row = gtk::Box::builder().css_classes(["console-row"]).build();
+        let content = if label == "INPUTS" { inputs_row(ui, &row, &header) }
             else if label == "OUTPUTS" { outputs_row(ui) }
-            else { monitor_row(ui) };
-        rows.push(content.clone());
-        let rail = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).width_request(76).build();
-        rail.append(&gtk::Label::builder().label(label).xalign(0.0).css_classes(["small-label"]).build());
+            else { monitor_row(ui, &header) };
         if label == "INPUTS" {
-            rail.append(&detail_button(&detail, "smartgain", "SmartGain"));
+            header.append(&detail_button(&detail, "smartgain", "SmartGain"));
         }
+        rows.push(content.clone());
         content.set_hexpand(true);
         content.set_vexpand(true);
         row.set_vexpand(true);
-        row.append(&rail);
         row.append(&content);
+        board.append(&header);
         board.append(&row);
     }
     let scroll = gtk::ScrolledWindow::builder().child(&board).hscrollbar_policy(gtk::PolicyType::Never).build();
