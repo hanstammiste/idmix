@@ -100,6 +100,7 @@ struct Ui {
     demo: Cell<bool>,
     banner: adw::Banner,
     mixer: Rc<mixer::Mixer>,
+    console: RefCell<Option<signalmap::Console>>,
     eq: Rc<eq::Eq>,
     root: gtk::Stack,
     status: adw::StatusPage,
@@ -122,6 +123,10 @@ struct Ui {
 }
 
 impl Ui {
+    fn show_map_target(&self, target: signalmap::Target) {
+        self.console.borrow().as_ref().unwrap().show(self, target);
+    }
+
     fn send(&self, ctl: Ctl, v: Value) {
         if !self.updating.get() {
             if ctl == Ctl::MonitorVolume {
@@ -1100,9 +1105,14 @@ fn smartgain_settings(ui: &Rc<Ui>) -> adw::PreferencesPage {
 
 /// Compact preamp controls; the surrounding viewport keeps their minimum out of row sizing.
 fn channel_panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
-    let panel = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4)
+    let panel = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(0)
         .width_request(180).hexpand(false).vexpand(true).css_classes(["channel", "strip"]).build();
-    panel.append(&gtk::Label::builder().label(format!("Input {}", a + 1)).xalign(0.0).css_classes(["heading-l"]).build());
+    let group = |caption: &str| {
+        let group = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).build();
+        group.append(&gtk::Label::builder().label(caption).xalign(0.0).css_classes(["small-label"]).build());
+        group
+    };
+    let input = group(&format!("Input {}", a + 1));
     let row = gtk::Box::builder().spacing(6).build();
     let gain_meter = gtk::Box::builder().spacing(4).halign(gtk::Align::Center).build();
     let gain = knob::Knob::new("Gain", 0.0, 75.0, 0.0, false, |v| format!("{v:.0} dB"))
@@ -1123,19 +1133,26 @@ fn channel_panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
     trim.connect_changed(move |v| u.send(Ctl::Trim(a), Value::Real(v.round())));
     row.append(&trim.root);
     ui.bind(Ctl::Trim(a), Binding::Knob(trim));
-    panel.append(&row);
+    input.append(&row);
+    panel.append(&input);
+    panel.append(&gtk::Box::builder().vexpand(true).build());
 
+    let switches = group("Switches");
     let keys = gtk::Box::builder().spacing(4).build();
     keys.append(&phantom(ui, a));
     let mute = gtk::ToggleButton::with_label("Mute");
+    mute.set_valign(gtk::Align::Center);
     mute.add_css_class("key");
     mute.add_css_class("key-s");
     let u = ui.clone();
     mute.connect_toggled(move |b| u.send(Ctl::InMute(a), Value::Bool(b.is_active())));
     ui.bind(Ctl::InMute(a), Binding::Toggle(mute.clone()));
     keys.append(&mute);
-    panel.append(&keys);
-    let chips = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
+    switches.append(&keys);
+    panel.append(&switches);
+    panel.append(&gtk::Box::builder().vexpand(true).build());
+    let character_group = group("Character");
+    let filter_group = group("Filter");
     let character = gtk::Box::builder().spacing(4).homogeneous(true).build();
     // GLOW, as on the hardware: HMX and LIFT together.
     let glow = gtk::ToggleButton::builder().label("GLOW").tooltip_text("HMX and LIFT together").css_classes(["chip", "chip-l", "glow"]).build();
@@ -1159,12 +1176,16 @@ fn channel_panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
             let filter = gtk::Box::builder().spacing(4).build();
             filter.append(&b);
             filter.append(&hpf::freq_control(ui, a));
-            chips.append(&filter);
+            filter_group.append(&filter);
         } else {
             character.append(&b);
         }
     }
-    chips.prepend(&character);
+    character_group.append(&character);
+    panel.append(&character_group);
+    panel.append(&gtk::Box::builder().vexpand(true).build());
+    panel.append(&filter_group);
+    panel.append(&gtk::Box::builder().vexpand(true).build());
     let seg = gtk::Box::builder().tooltip_text("ORBIT preamp impedance").css_classes(["linked", "segment"]).build();
     let mut first: Option<gtk::ToggleButton> = None;
     let mut items = Vec::new();
@@ -1183,9 +1204,7 @@ fn channel_panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
         items.push((b, value));
     }
     ui.bind(Ctl::Impedance(a), Binding::Segment(items));
-    panel.append(&chips);
-    let orbit = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
-    orbit.append(&gtk::Label::builder().label("ORBIT").xalign(0.0).css_classes(["small-label"]).build());
+    let orbit = group("ORBIT");
     orbit.append(&seg);
     panel.append(&orbit);
     panel
@@ -1303,6 +1322,7 @@ fn console_page(ui: &Rc<Ui>) -> gtk::Stack {
     let detail = gtk::Stack::builder().hhomogeneous(false).vhomogeneous(false).build();
     let board = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(0).vexpand(true)
         .margin_start(12).margin_end(12).build();
+    let mut rows = Vec::new();
     for label in ["INPUTS", "OUTPUTS", "MONITOR"] {
         if label != "INPUTS" {
             board.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -1311,6 +1331,7 @@ fn console_page(ui: &Rc<Ui>) -> gtk::Stack {
         let content = if label == "INPUTS" { inputs_row(ui, &row) }
             else if label == "OUTPUTS" { outputs_row(ui) }
             else { monitor_row(ui) };
+        rows.push(content.clone());
         let rail = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).width_request(76).build();
         rail.append(&gtk::Label::builder().label(label).xalign(0.0).css_classes(["small-label"]).build());
         if label == "INPUTS" {
@@ -1324,6 +1345,7 @@ fn console_page(ui: &Rc<Ui>) -> gtk::Stack {
         board.append(&row);
     }
     let scroll = gtk::ScrolledWindow::builder().child(&board).hscrollbar_policy(gtk::PolicyType::Never).build();
+    *ui.console.borrow_mut() = Some(signalmap::Console::new(&detail, rows));
     detail.add_named(&scroll, Some("board"));
     let smartgain = smartgain_settings(ui);
     let page = detail_page(&detail, "SmartGain", &smartgain);
@@ -1350,8 +1372,8 @@ fn device_page(ui: &Rc<Ui>) -> adw::PreferencesPage {
     meter_settings(ui, &p);
     let g = group(&p, "Faders and knobs");
     let jump = adw::SwitchRow::builder()
-        .title("Click on a fader jumps to that level")
-        .subtitle("Off: drag the cap to adjust. On: clicking the track jumps immediately.")
+        .title("Click on a fader or pan jumps to that value")
+        .subtitle("Off: drag the fader cap or anywhere on a pan bar. On: clicking the track jumps immediately.")
         .active(prefs::fader_jump())
         .build();
     jump.connect_active_notify(|r| prefs::set_fader_jump(r.is_active()));
@@ -1359,6 +1381,7 @@ fn device_page(ui: &Rc<Ui>) -> adw::PreferencesPage {
     let wheel_prefs = prefs::fader_wheel();
     let targets = adw::ComboRow::builder()
         .title("Mouse wheel changes")
+        .subtitle("Knobs includes pan bars, HPF cutoff and EQ nodes")
         .model(&gtk::StringList::new(&["Faders and knobs", "Faders only", "Knobs only", "Nothing"]))
         .selected(wheel_prefs.targets)
         .build();
@@ -1393,7 +1416,7 @@ fn device_page(ui: &Rc<Ui>) -> adw::PreferencesPage {
     });
     let step = adw::ComboRow::builder()
         .title("Wheel step size")
-        .subtitle("Fine: 0.1 dB for mixes, 1 dB for volume and gain; knobs use their natural units")
+        .subtitle("Pan: 8 / 4 / 1; Fine: 0.1 dB for mixes, 1 dB for volume and gain; knobs use their natural units")
         .model(&gtk::StringList::new(&["Large", "Medium", "Fine"]))
         .selected(wheel_prefs.step)
         .build();
@@ -1479,6 +1502,7 @@ fn build(app: &adw::Application) {
         bindings: RefCell::default(),
         meters: RefCell::default(),
         mixer: mixer.clone(),
+        console: RefCell::default(),
         eq: eq.clone(),
         root: root.clone(),
         toasts: toasts.clone(),

@@ -97,6 +97,7 @@ pub struct Mixer {
     file: RefCell<Option<PathBuf>>,
     dirty: Cell<bool>,
     link_changed: RefCell<Option<LinkChanged>>,
+    mix_buttons: RefCell<Vec<gtk::ToggleButton>>,
 }
 
 /// A vertical console fader over `taper` positions.
@@ -253,6 +254,7 @@ impl Mixer {
             file: RefCell::default(),
             dirty: Cell::new(false),
             link_changed: RefCell::default(),
+            mix_buttons: RefCell::default(),
         });
         // Save at most once a second; fader drags change the state many times per second.
         let weak = Rc::downgrade(&me);
@@ -496,6 +498,18 @@ impl Mixer {
 
     fn pair_present(&self, q: usize) -> bool {
         !(1..=4).contains(&q) || 2 * (q - 1) < usize::from(self.optical.get())
+    }
+
+    pub fn map_target(&self, mix: usize, source: Option<usize>) -> gtk::Widget {
+        let buttons = self.mix_buttons.borrow();
+        buttons[mix].set_active(true);
+        let Some(row) = source else { return buttons[mix].clone().upcast() };
+        let q = (0..PAIRS).filter(|&q| self.pair_present(q)).nth(row).unwrap();
+        let pairs = self.pairs.borrow();
+        let reverb = self.reverb_rows.borrow();
+        let pair = if mix == REVERB { &reverb[q] } else { &pairs[mix][q] };
+        let strip = if self.linked(q) { &pair.stereo } else { &pair.members[0] };
+        strip.root.clone().upcast()
     }
 
     pub fn set_optical(&self, n: u8) {
@@ -861,6 +875,7 @@ impl Mixer {
                 }
             });
             rail.append(&b);
+            self.mix_buttons.borrow_mut().push(b);
         }
         if let Some(b) = &group { b.set_active(true); }
         let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -901,7 +916,7 @@ mod tests {
             tx, state: RefCell::new(state()), coeffs: RefCell::default(), recent: RefCell::default(),
             pairs: RefCell::default(), reverb_rows: RefCell::default(), masters: RefCell::default(),
             updating: Cell::new(false), optical: Cell::new(8), file: RefCell::default(),
-            dirty: Cell::new(false), link_changed: RefCell::default(),
+            dirty: Cell::new(false), link_changed: RefCell::default(), mix_buttons: RefCell::default(),
         };
         mixer.state.borrow_mut().solo[3] = true;
         mixer.state.borrow_mut().strips[MAIN][0] = Strip { level: -6.0, pan: -64.0, muted: false };

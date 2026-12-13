@@ -26,6 +26,12 @@ pub fn freq_control(ui: &Rc<Ui>, a: u8) -> gtk::Widget {
     scale.set_round_digits(-1);
     scale.set_draw_value(false);
     scale.set_size_request(220, -1);
+    let weak = scale.downgrade();
+    crate::wheel::attach_knob(&scale, 20.0, 250.0, true, move |direction, step, _| {
+        if let Some(s) = weak.upgrade() {
+            s.set_value(crate::wheel::knob_value(s.value().exp(), direction, step, 20.0, 250.0).ln());
+        }
+    });
     content.append(&scale);
     let reset = gtk::Button::with_label("Reset to 100 Hz");
     content.append(&reset);

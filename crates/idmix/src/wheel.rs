@@ -78,6 +78,22 @@ pub fn attach_knob(
     connect(widget, Target::Knob, move |direction, size| change(direction, steps[size], size));
 }
 
+/// Pan, HPF and EQ nodes share the knob wheel scope and modifier requirement.
+pub(crate) fn knob_allowed(state: gdk::ModifierType) -> bool {
+    allowed(crate::prefs::fader_wheel(), Target::Knob, state)
+}
+
+pub(crate) const PAN_STEPS: [f64; 3] = [8.0, 4.0, 1.0];
+
+pub(crate) fn attach_pan(scale: &gtk::Scale) {
+    let weak = scale.downgrade();
+    connect(scale, Target::Knob, move |direction, size| {
+        if let Some(scale) = weak.upgrade() {
+            scale.set_value(next(scale.value(), direction, PAN_STEPS[size], -64.0, 64.0));
+        }
+    });
+}
+
 pub fn knob_value(value: f64, direction: f64, step: f64, min: f64, max: f64) -> f64 {
     next(value, direction, step, min, max)
 }
@@ -141,6 +157,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn pan_steps_use_an_exact_centred_grid() {
+        for step in PAN_STEPS {
+            assert_eq!(next(-step, 1.0, step, -64.0, 64.0), 0.0);
+            assert_eq!(next(step, -1.0, step, -64.0, 64.0), 0.0);
+            assert_eq!(next(-64.0, -1.0, step, -64.0, 64.0), -64.0);
+            assert_eq!(next(64.0, 1.0, step, -64.0, 64.0), 64.0);
+            assert_eq!(next(-step - 0.1, 1.0, step, -64.0, 64.0), 0.0);
+        }
+    }
+
+    #[test]
+    fn eq_nodes_follow_knob_scope_and_ctrl_requirement() {
+        let prefs = crate::prefs::FaderWheel { targets: 0, require_key: true, key: 0, step: 1 };
+        assert!(!allowed(prefs, Target::Knob, gdk::ModifierType::empty()));
+        assert!(allowed(prefs, Target::Knob, gdk::ModifierType::CONTROL_MASK));
+        assert!(!allowed(crate::prefs::FaderWheel { targets: 1, ..prefs }, Target::Knob, gdk::ModifierType::CONTROL_MASK));
+        assert!(allowed(crate::prefs::FaderWheel { targets: 2, ..prefs }, Target::Knob, gdk::ModifierType::CONTROL_MASK));
     }
 
     #[test]

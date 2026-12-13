@@ -162,12 +162,7 @@ button.key.key-s { min-height: 36px; font-size: 13px; padding: 0 8px; }
 .console-row .channel { padding: 6px 10px; background: alpha(currentColor, 0.035); }
 .console-row .channel .knob-control { min-width: 64px; }
 .console-row .fx-panel { padding: 6px 10px; background: alpha(currentColor, 0.035); }
-.console-row .fx-panel .eq-header { padding: 4px 10px; }
-.console-row .fx-panel .eq-header .title-3 { font-size: 18px; }
-.console-row .fx-panel .eq-editor { padding: 4px 10px; }
-.console-row .fx-panel .eq-band-bar { padding: 2px 10px; }
 .console-row .fx-panel dropdown > button { min-height: 24px; padding: 0 6px; }
-.console-row .fx-panel .eq-panel button { min-height: 22px; }
 button.strip-tool:checked { background: var(--window-fg-color); color: var(--window-bg-color); }
 .console-row .channel button { min-height: 22px; }
 .console-row button.strip-tool, .console-row .strip-tool button { min-height: 18px; padding: 0 4px; font-size: 10px; }
@@ -197,40 +192,33 @@ button.chip.glow:checked { background-image: linear-gradient(to right, #e8a33d, 
 .segment button.smooth:checked { background: #f0943a; border-color: #f0943a; color: #1c0d02; }
 .segment button.vintage:checked { background: #a77be0; border-color: #a77be0; color: #120720; }
 
-/* EQ */
-.eq-panel { background: #101419; color: #e3e8ec; border-radius: 8px; }
-.eq-header { padding: 12px 18px; border-bottom: 1px solid #30363c; }
-.eq-editor { padding: 12px 16px; border-top: 1px solid #30363c; }
-.eq-panel button { background: #252c33; color: #d8e0e7; border-color: #3b444e; box-shadow: none; min-height: 26px; padding: 2px 9px; font-size: 11px; }
-.eq-panel button:hover { background: #36414b; }
-.eq-panel button:checked { background: #d8e9ae; color: #11170b; border-color: #d8e9ae; }
-.eq-panel entry { background: #1b222a; color: #f0f3f5; border: 1px solid #424e59; border-radius: 4px; padding: 3px 7px; min-height: 26px; font-size: 13px; font-feature-settings: "tnum"; }
-.eq-panel entry:focus { border-color: #d8e9ae; }
-.eq-panel entry.error { border-color: #e2231a; }
-.eq-panel entry:disabled { color: #81909b; background: #171d23; }
-.eq-range { font-size: 10px; }
-.eq-range button { min-height: 22px; padding: 0 6px; background: #1d252d; color: #cbd4dc; }
-.eq-phase { padding: 12px 16px; border-top: 1px solid #30363c; }
-.eq-phase label { font-size: 11px; }
-.eq-panel switch { background: #3c4650; }
-.eq-panel switch:checked { background: #e2231a; }
-.eq-panel switch slider { background: #edf1f4; }
-.eq-panel popover { color: #e3e8ec; }
-.eq-panel popover contents { background: #202830; }
+/* Processing shares the panel ground; only the EQ canvas stays dark. */
+.eq-header { min-height: 40px; padding-bottom: 4px; }
+.eq-range { font-size: 11px; font-weight: 700; font-feature-settings: "tnum"; }
+.eq-range > button, .fx-panel menubutton.key > button {
+    border: 2px solid alpha(var(--window-fg-color), 0.35);
+    border-radius: 4px; background: none; box-shadow: none;
+    padding: 0 6px; min-height: 26px; font-size: 11px; font-weight: 700;
+}
+.eq-range > button:hover, .fx-panel menubutton.key > button:hover { border-color: var(--window-fg-color); }
+.eq-phase { padding: 12px; }
+.eq-panel switch:checked, .eq-phase switch:checked { background: #e2231a; }
+.fx-panel .segment button, .fx-panel button.chip { border-width: 2px; border-radius: 4px; }
+.fx-panel .segment button:checked, .fx-panel button.chip:checked { background: #e2231a; border-color: #e2231a; color: #ffffff; }
+.eq-panel entry { font-feature-settings: "tnum"; }
 .knob-control { min-width: 80px; }
 .knob-control:disabled { opacity: 0.4; }
 .knob-caption { font-size: 11px; font-weight: 600; }
 .knob-value { font-size: 12px; font-weight: 700; font-feature-settings: "tnum"; }
 .knob-compact { min-width: 42px; }
-.eq-band-bar { padding: 8px 16px; }
-.eq-panel .eq-band-chip { min-width: 58px; border-radius: 20px; font-weight: 700; }
-.eq-panel .eq-band-1, .eq-panel .eq-band-1:checked { color: #ffa83d; }
-.eq-panel .eq-band-2, .eq-panel .eq-band-2:checked { color: #5cdb8c; }
-.eq-panel .eq-band-3, .eq-panel .eq-band-3:checked { color: #57adff; }
-.eq-panel .eq-band-4, .eq-panel .eq-band-4:checked { color: #d985f5; }
-.eq-panel .eq-band-chip:checked { background: #36414b; border-color: currentColor; }
+.eq-panel button.eq-band-chip { min-width: 58px; min-height: 26px; padding: 0 9px; font-weight: 700; }
+.eq-band-swatch { min-width: 8px; min-height: 8px; border: 1px solid alpha(#000000, 0.3); }
+.eq-band-1 { background: #ffa83d; }
+.eq-band-2 { background: #5cdb8c; }
+.eq-band-3 { background: #57adff; }
+.eq-band-4 { background: #d985f5; }
 .eq-panel .eq-band-off { opacity: 0.65; }
-.comp-header { padding-bottom: 4px; }
+.comp-header { min-height: 40px; padding-bottom: 4px; }
 .comp-header switch:checked { background: #e2231a; }
 .comp-state { font-size: 11px; font-weight: 800; }
 .comp-knobs { padding-top: 6px; }

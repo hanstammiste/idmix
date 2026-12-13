@@ -1,9 +1,9 @@
 //! The signal map: every source, mix, level and destination as stations on a transit diagram,
 //! drawn from the device's real state. Sources cross one vertical line per mix; a filled dot
 //! in the mix's colour marks a live send, a faint ring a possible one. Live paths continue to
-//! the monitor, the headphone level and the outputs. Clicking a station opens its page.
+//! the monitor, the headphone level and the outputs. Stations and send cells open the Console.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::f64::consts::TAU;
 use std::rc::Rc;
 
@@ -26,23 +26,134 @@ const X_LEVEL: f64 = 690.0;
 const X_DEST: f64 = 840.0;
 pub const WIDTH: i32 = 1040;
 
-/// A clickable station and the page it opens.
-type Hit = (f64, f64, f64, &'static str);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Mix(usize, Option<usize>),
+    Output(usize),
+    Monitor,
+}
+
+pub struct Console {
+    detail: gtk::Stack,
+    rows: Vec<gtk::Box>,
+    navigation: Rc<Cell<usize>>,
+}
+
+impl Console {
+    pub fn new(detail: &gtk::Stack, rows: Vec<gtk::Box>) -> Self {
+        Self { detail: detail.clone(), rows, navigation: Rc::default() }
+    }
+
+    pub fn show(&self, ui: &Ui, target: Target) {
+        self.detail.set_visible_child_name("board");
+        let widget = match target {
+            Target::Mix(mix, source) => ui.mixer.map_target(mix, source),
+            Target::Output(index) => {
+                let mut col = self.rows[1].first_child().unwrap();
+                for _ in 0..index { col = col.next_sibling().unwrap(); }
+                col
+            }
+            Target::Monitor => self.rows[2].clone().upcast(),
+        };
+        widget.add_css_class("signalmap-target");
+        widget.set_focusable(true);
+        // Wait for the newly selected mix to receive its allocation before scrolling.
+        let target = widget.clone();
+        let navigation = self.navigation.clone();
+        let request = navigation.get().wrapping_add(1);
+        navigation.set(request);
+        self.detail.add_tick_callback(move |_, _| {
+            if navigation.get() != request { return glib::ControlFlow::Break; }
+            let widget = &target;
+            if !widget.is_mapped() || widget.width() == 0 { return glib::ControlFlow::Continue; }
+            widget.grab_focus();
+            let mut parent = widget.parent();
+            while let Some(p) = parent {
+                if let Some(scroll) = p.downcast_ref::<gtk::ScrolledWindow>()
+                    && let Some(child) = scroll.child()
+                {
+                    let content = child.downcast_ref::<gtk::Viewport>().and_then(|v| v.child()).unwrap_or(child);
+                    if let Some(bounds) = widget.compute_bounds(&content) {
+                        scroll.hadjustment().clamp_page(f64::from(bounds.x()), f64::from(bounds.x() + bounds.width()));
+                        scroll.vadjustment().clamp_page(f64::from(bounds.y()), f64::from(bounds.y() + bounds.height()));
+                    }
+                }
+                parent = p.parent();
+            }
+            glib::ControlFlow::Break
+        });
+        glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || widget.remove_css_class("signalmap-target"));
+    }
+}
+
+struct Hit {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    target: Target,
+    tooltip: String,
+}
+
+impl Hit {
+    fn contains(&self, x: f64, y: f64) -> bool {
+        x >= self.x && x <= self.x + self.w && y >= self.y && y <= self.y + self.h
+    }
+}
+
+fn hit_at(hits: &[Hit], x: f64, y: f64) -> Option<&Hit> {
+    hits.iter().find(|hit| hit.contains(x, y))
+}
 
 pub fn page(ui: &Rc<Ui>, stack: &adw::ViewStack) -> gtk::ScrolledWindow {
     let area = gtk::DrawingArea::builder().content_width(WIDTH).content_height(TOP as i32 + 10 * ROW as i32 + 60).build();
     let hits: Rc<RefCell<Vec<Hit>>> = Rc::default();
-    let (u, h) = (ui.clone(), hits.clone());
-    area.set_draw_func(move |a, cr, _w, _h| draw(&u, a, cr, &mut h.borrow_mut()));
+    let hover = Rc::new(Cell::new(None));
+    let (u, h, hovered) = (ui.clone(), hits.clone(), hover.clone());
+    area.set_draw_func(move |a, cr, _w, _h| draw(&u, a, cr, &mut h.borrow_mut(), hovered.get()));
+
+    let css = gtk::CssProvider::new();
+    css.load_from_string(".signalmap-target { outline: 2px solid @accent_color; outline-offset: -2px; }");
+    gtk::style_context_add_provider_for_display(&area.display(), &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
 
     let click = gtk::GestureClick::new();
-    let st = stack.clone();
+    click.set_button(1);
+    let h = hits.clone();
+    click.connect_pressed(move |gesture, _, x, y| {
+        if hit_at(&h.borrow(), x, y).is_some() {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+        }
+    });
+    let (st, u, h) = (stack.clone(), ui.clone(), hits.clone());
     click.connect_released(move |_, _, x, y| {
-        if let Some(&(.., page)) = hits.borrow().iter().find(|(hx, hy, r, _)| (hx - x).hypot(hy - y) <= r + 6.0) {
-            st.set_visible_child_name(page);
+        if let Some(hit) = hit_at(&h.borrow(), x, y) {
+            st.set_visible_child_name("console");
+            u.show_map_target(hit.target);
         }
     });
     area.add_controller(click);
+
+    let motion = gtk::EventControllerMotion::new();
+    let (a, h, hovered) = (area.downgrade(), hits, hover.clone());
+    motion.connect_motion(move |_, x, y| {
+        let Some(a) = a.upgrade() else { return };
+        let hits = h.borrow();
+        let index = hits.iter().position(|hit| hit.contains(x, y));
+        let hit = index.map(|i| &hits[i]);
+        a.set_cursor_from_name(hit.map(|_| "pointer"));
+        a.set_tooltip_text(hit.map(|h| h.tooltip.as_str()));
+        if hovered.replace(index) != index { a.queue_draw(); }
+    });
+    let a = area.downgrade();
+    motion.connect_leave(move |_| {
+        if let Some(a) = a.upgrade() {
+            hover.set(None);
+            a.set_cursor_from_name(None);
+            a.set_tooltip_text(None);
+            a.queue_draw();
+        }
+    });
+    area.add_controller(motion);
 
     // Sends and routing change from the device and from other pages; redraw while shown.
     let weak = area.downgrade();
@@ -69,14 +180,14 @@ pub fn page(ui: &Rc<Ui>, stack: &adw::ViewStack) -> gtk::ScrolledWindow {
         item.append(&gtk::Label::builder().label(*name).css_classes(["dim-label-s"]).build());
         head.append(&item);
     }
-    let hint = gtk::Label::builder().label("Click a station to open its controls").hexpand(true).xalign(1.0).css_classes(["dim-label-s"]).build();
-    head.append(&hint);
+    let hint = gtk::Label::builder().label("Click a send dot for its mix, a source for Main, or a mix/output for Console.").wrap(true).max_width_chars(65).halign(gtk::Align::Start).xalign(0.0).css_classes(["dim-label-s"]).build();
     body.append(&head);
+    body.append(&hint);
     body.append(&area);
     gtk::ScrolledWindow::builder().child(&body).build()
 }
 
-fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<Hit>) {
+fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<Hit>, hovered: Option<usize>) {
     hits.clear();
     let fg = a.color();
     let (fr, fgg, fb) = (f64::from(fg.red()), f64::from(fg.green()), f64::from(fg.blue()));
@@ -147,6 +258,12 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
     for (q, (_, sends)) in routing.iter().enumerate() {
         for (m, send) in sends.iter().enumerate() {
             let (x, y) = (x_trunk(m), y_src(q));
+            // The reverb return cannot send back into itself.
+            if m != 3 || q < routing.len() - 1 {
+                let mix = if m == 3 { "Reverb sends" } else { MIX_NAMES[m] };
+                hits.push(Hit { x: x - 16.0, y: y - 16.0, w: 32.0, h: 32.0,
+                    target: Target::Mix(m, Some(q)), tooltip: format!("Open {} · {mix}", routing[q].0) });
+            }
             cr.new_sub_path();
             match *send {
                 Some(db) => {
@@ -176,7 +293,8 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
         station(cr, X_SRC, y, if live { 9.0 } else { 6.0 }, live, &ink);
         ink(cr, if live { 1.0 } else { 0.45 });
         text(cr, 28.0, y + 4.0, name, 13.0);
-        hits.push((X_SRC, y, 9.0, "console"));
+        hits.push(Hit { x: 20.0, y: y - 16.0, w: X_SRC - 2.0, h: 32.0,
+            target: Target::Mix(0, Some(q)), tooltip: format!("Open {name} · Main Mix") });
     }
 
     // Mix stations.
@@ -197,7 +315,8 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
             mixc(cr, m, 1.0);
         }
         text(cr, x + 13.0, y + 5.0, label, 13.0);
-        hits.push((x + w / 2.0, y, w / 2.0, "console"));
+        hits.push(Hit { x, y: y - 17.0, w, h: 34.0, target: Target::Mix(m, None),
+            tooltip: format!("Open {} in Console", if m == 3 { "Reverb sends" } else { label }) });
     }
 
     // Monitor: follows its source (a mix, or computer 1–2 directly).
@@ -276,7 +395,8 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
             ink(cr, 0.8);
             text(cr, X_DEST - 70.0, y - 10.0, &format!("{:.0} dB", v.as_f64()).replace('-', "\u{2212}"), 11.0);
         }
-        hits.push((X_DEST, y, 9.0, "console"));
+        hits.push(Hit { x: X_DEST - 16.0, y: y - 16.0, w: 190.0, h: 36.0,
+            target: Target::Output(i), tooltip: format!("Open {name} · Console outputs") });
     }
 
     // The monitor station, fed by its source, with the monitor level.
@@ -302,7 +422,37 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
     ink(cr, 0.55);
     let state = if muted { "monitor · muted" } else if dimmed { "monitor · dimmed" } else { "monitor" };
     text(cr, X_LEVEL - 30.0, y_mon + 30.0, state, 11.0);
-    hits.push((X_LEVEL, y_mon, 13.0, "console"));
+    hits.push(Hit { x: X_LEVEL - 34.0, y: y_mon - 34.0, w: 100.0, h: 74.0,
+        target: Target::Monitor, tooltip: "Open Console monitor controls".into() });
+
+    if let Some(hit) = hovered.and_then(|i| hits.get(i)) {
+        ink(cr, 0.14);
+        rounded(cr, hit.x, hit.y, hit.w, hit.h);
+        let _ = cr.fill_preserve();
+        ink(cr, 0.8);
+        cr.set_line_width(2.0);
+        let _ = cr.stroke();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn send_cells_select_their_source_and_mix_without_catching_neighbors() {
+        let hits: Vec<_> = (0..4).map(|mix| Hit {
+            x: X_TRUNK + mix as f64 * TRUNK_GAP - 16.0,
+            y: 48.0, w: 32.0, h: 32.0,
+            target: Target::Mix(mix, Some(0)), tooltip: String::new(),
+        }).collect();
+        for mix in 0..4 {
+            let x = X_TRUNK + mix as f64 * TRUNK_GAP;
+            assert_eq!(hit_at(&hits, x, 64.0).map(|h| h.target), Some(Target::Mix(mix, Some(0))));
+            assert!(hit_at(&hits, x, 88.0).is_none());
+            assert!(hit_at(&hits, x + TRUNK_GAP / 2.0, 64.0).is_none());
+        }
+    }
 }
 
 fn station(cr: &gtk::cairo::Context, x: f64, y: f64, r: f64, live: bool, ink: &dyn Fn(&gtk::cairo::Context, f64)) {

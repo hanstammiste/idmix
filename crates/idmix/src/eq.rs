@@ -38,9 +38,10 @@ struct Editor {
     title: gtk::Label,
     types: Vec<gtk::ToggleButton>,
     fields: [crate::knob::Knob; 3],
-    bands: [gtk::ToggleButton; 4],
+    bands: [(gtk::ToggleButton, gtk::Label); 4],
     enabled: gtk::ToggleButton,
     on: gtk::Switch,
+    state: gtk::Label,
     phase: Option<PhaseEditor>,
 }
 struct PhaseEditor {
@@ -433,15 +434,16 @@ impl Eq {
             e.fields[1].root.set_sensitive(has_gain(b.kind));
             e.fields[1].root.set_tooltip_text(Some(if has_gain(b.kind) { "Gain in dB" } else { "No gain for cut filters" }));
             e.fields[2].set_value(b.q);
-            for (band, chip) in e.bands.iter().enumerate() {
+            for (band, (chip, label)) in e.bands.iter().enumerate() {
                 chip.set_active(band == n);
-                chip.set_label(&format!("{}  {}", band + 1, if self.enabled[i][band].get() { "On" } else { "Off" }));
+                label.set_label(&format!("{}  {}", band + 1, if self.enabled[i][band].get() { "On" } else { "Off" }));
                 if self.enabled[i][band].get() { chip.remove_css_class("eq-band-off"); }
                 else { chip.add_css_class("eq-band-off"); }
             }
             e.enabled.set_active(self.enabled[i][n].get());
             e.enabled.set_label(if self.enabled[i][n].get() { "Enabled" } else { "Disabled" });
             e.on.set_active(self.on[i].get());
+            e.state.set_label(if self.on[i].get() { "ON" } else { "OFF" });
             if let Some(p) = &e.phase {
                 p.polarity.set_active(self.polarity[i].get());
                 p.on.set_active(self.phase_on[i].get());
@@ -456,18 +458,20 @@ impl Eq {
 
     /// One expanding, self-contained input EQ and (for mic inputs) phase editor.
     pub fn panel(self: &Rc<Self>, input: usize) -> gtk::Box {
-        let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
         panel.add_css_class("eq-panel");
         panel.set_hexpand(true);
         panel.set_vexpand(true);
         panel.set_size_request(640, -1);
-        let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         header.add_css_class("eq-header");
         let title = gtk::Label::new(Some("Equalizer"));
-        title.add_css_class("title-3");
+        title.add_css_class("heading-l");
         title.set_hexpand(true);
         title.set_xalign(0.0);
         header.append(&title);
+        let state = gtk::Label::builder().label("OFF").css_classes(["comp-state"]).build();
+        header.append(&state);
         let on = gtk::Switch::builder().valign(gtk::Align::Center).tooltip_text("Enable equalizer").build();
         let me = self.clone();
         on.connect_active_notify(move |s| {
@@ -486,7 +490,7 @@ impl Eq {
             let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
             let phase = self.phase_editor(input, &body);
             let popover = gtk::Popover::builder().child(&body).build();
-            header.append(&gtk::MenuButton::builder().label("Phase / polarity").popover(&popover).build());
+            header.append(&gtk::MenuButton::builder().label("Phase / polarity").css_classes(["key", "key-s"]).popover(&popover).build());
             phase
         });
         panel.append(&header);
@@ -506,18 +510,17 @@ impl Eq {
         panel.append(&graph);
 
         let editor = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        editor.add_css_class("eq-editor");
         let shape_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let title = gtk::Label::new(Some("Band 1"));
-        title.add_css_class("heading");
+        title.add_css_class("small-label");
         title.set_width_chars(7);
         title.set_xalign(0.0);
         let shapes = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         shapes.add_css_class("linked");
+        shapes.add_css_class("segment");
         let mut types = Vec::new();
         for (label, kind) in TYPES {
             let button = gtk::ToggleButton::with_label(label);
-            button.add_css_class("eq-type");
             let me = self.clone();
             button.connect_clicked(move |_| {
                 if me.loading.get() { return; }
@@ -531,6 +534,8 @@ impl Eq {
         shapes.set_hexpand(true);
         shape_row.append(&shapes);
         let enabled = gtk::ToggleButton::with_label("Enabled");
+        enabled.add_css_class("key");
+        enabled.add_css_class("key-s");
         enabled.set_tooltip_text(Some("Enable or bypass the selected band"));
         let me = self.clone();
         enabled.connect_toggled(move |b| {
@@ -541,11 +546,11 @@ impl Eq {
         });
         shape_row.append(&enabled);
         let shapes_popover = gtk::Popover::builder().child(&shape_row).build();
-        let shape_button = gtk::MenuButton::builder().child(&title).popover(&shapes_popover)
+        let shape_button = gtk::MenuButton::builder().child(&title).popover(&shapes_popover).css_classes(["key", "key-s"])
             .tooltip_text("Band shape and enable").valign(gtk::Align::Center).build();
-        let numbers = gtk::Box::new(gtk::Orientation::Horizontal, 16);
-        numbers.set_halign(gtk::Align::Center);
+        let numbers = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         numbers.append(&shape_button);
+        let knobs = gtk::Box::builder().spacing(4).homogeneous(true).hexpand(true).css_classes(["comp-knobs"]).build();
         let fields = [
             crate::knob::Knob::new("Frequency", 20.0, 20000.0, 1000.0, true, |v| if v >= 1000.0 { format!("{:.2} kHz", v / 1000.0) } else { format!("{v:.0} Hz") }),
             crate::knob::Knob::new("Gain", -12.0, 12.0, 0.0, false, |v| format!("{v:+.1} dB")),
@@ -554,9 +559,12 @@ impl Eq {
         for (field, knob) in fields.iter().enumerate() {
             let me = self.clone();
             knob.connect_changed(move |v| me.set_value(input, field, v));
-            numbers.append(&knob.root);
+            knobs.append(&knob.root);
         }
+        numbers.append(&knobs);
         let reset = gtk::Button::with_label("Reset");
+        reset.add_css_class("key");
+        reset.add_css_class("key-s");
         let me = self.clone();
         reset.connect_clicked(move |_| me.reset(input, me.selected[input].get()));
         reset.set_valign(gtk::Align::Center);
@@ -565,14 +573,18 @@ impl Eq {
         let editor_scroll = gtk::ScrolledWindow::builder().child(&editor)
             .hscrollbar_policy(gtk::PolicyType::Never).vscrollbar_policy(gtk::PolicyType::Automatic)
             .min_content_height(76).max_content_height(96).propagate_natural_height(true).build();
-        panel.append(&editor_scroll);
         let band_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        band_bar.add_css_class("eq-band-bar");
         band_bar.set_halign(gtk::Align::Center);
         let bands = std::array::from_fn(|n| {
             let chip = gtk::ToggleButton::new();
+            chip.add_css_class("chip");
             chip.add_css_class("eq-band-chip");
-            chip.add_css_class(&format!("eq-band-{}", n + 1));
+            let contents = gtk::Box::builder().spacing(6).build();
+            let swatch = gtk::Box::builder().valign(gtk::Align::Center).css_classes(["eq-band-swatch", &format!("eq-band-{}", n + 1)]).build();
+            let label = gtk::Label::new(None);
+            contents.append(&swatch);
+            contents.append(&label);
+            chip.set_child(Some(&contents));
             chip.set_tooltip_text(Some(&format!("Select band {}", n + 1)));
             let me = self.clone();
             chip.connect_clicked(move |_| {
@@ -581,10 +593,11 @@ impl Eq {
                 me.refresh();
             });
             band_bar.append(&chip);
-            chip
+            (chip, label)
         });
         panel.append(&band_bar);
-        self.editors.borrow_mut().push(Editor { input, graph, title, types, fields, bands, enabled, on, phase });
+        panel.append(&editor_scroll);
+        self.editors.borrow_mut().push(Editor { input, graph, title, types, fields, bands, enabled, on, state, phase });
         self.refresh();
         panel
     }
@@ -614,7 +627,7 @@ impl Eq {
 
     fn graph(self: &Rc<Self>, input: usize) -> gtk::DrawingArea {
         let area = gtk::DrawingArea::builder().content_height(72).hexpand(true).vexpand(true).focusable(true).build();
-        area.set_tooltip_text(Some("Drag a node: frequency + gain · Shift: fine drag · Ctrl/Alt + vertical drag or wheel over node: Q\nDouble-click node: reset · Double-click empty graph: enable a disabled bell\nRight-click node: band menu · Arrow keys: nudge selected band · Tab/Shift+Tab: cycle bands · Escape: leave graph"));
+        area.set_tooltip_text(Some("Drag a node: frequency + gain · Shift: fine drag · Ctrl/Alt + vertical drag: Q\nWheel over node: Q (follows knob wheel scope and hold-key settings)\nDouble-click node: reset · Double-click empty graph: enable a disabled bell\nRight-click node: band menu · Arrow keys: nudge selected band · Tab/Shift+Tab: cycle bands · Escape: leave graph"));
         let pointer = Rc::new(Cell::new(None::<(f64, f64)>));
         let (me, p) = (self.clone(), pointer.clone());
         area.set_draw_func(move |area, cr, w, h| {
@@ -629,6 +642,7 @@ impl Eq {
 
         let click = gtk::GestureClick::new();
         click.set_button(0);
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
         let me = self.clone();
         click.connect_pressed(move |g, count, x, y| {
             let Some(widget) = g.widget() else { return };
@@ -649,14 +663,17 @@ impl Eq {
                 me.changed(input, n);
             }
         });
-        area.add_controller(click);
+        area.add_controller(click.clone());
         let drag = gtk::GestureDrag::new();
+        drag.set_propagation_phase(gtk::PropagationPhase::Capture);
         let active = Rc::new(Cell::new(None::<DragStart>));
         let (me, state) = (self.clone(), active.clone());
         drag.connect_drag_begin(move |g, x, y| {
             let Some(widget) = g.widget() else { return };
             let plot = Plot::new(f64::from(widget.width()), f64::from(widget.height()), me.ranges[input].get());
+            state.set(None);
             let Some(n) = hit_test(&me.bands.borrow()[input], plot, x, y) else { return };
+            g.set_state(gtk::EventSequenceState::Claimed);
             widget.grab_focus();
             me.selected[input].set(n);
             let b = me.bands.borrow()[input][n];
@@ -680,10 +697,15 @@ impl Eq {
             me.changed(input, st.band);
         });
         drag.connect_drag_end(move |_, _, _| active.set(None));
-        area.add_controller(drag);
+        area.add_controller(drag.clone());
+        click.group_with(&drag);
         let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
         let (me, p) = (self.clone(), pointer);
         scroll.connect_scroll(move |c, _, dy| {
+            if dy == 0.0 || !crate::wheel::knob_allowed(c.current_event_state()) {
+                return gtk::glib::Propagation::Proceed;
+            }
             let (Some(widget), Some((x, y))) = (c.widget(), p.get()) else { return gtk::glib::Propagation::Proceed };
             let plot = Plot::new(f64::from(widget.width()), f64::from(widget.height()), me.ranges[input].get());
             let Some(n) = hit_test(&me.bands.borrow()[input], plot, x, y) else { return gtk::glib::Propagation::Proceed };
@@ -722,17 +744,14 @@ impl Eq {
 
     fn draw_graph(&self, input: usize, area: &gtk::DrawingArea, cr: &gtk::cairo::Context, w: f64, h: f64, pointer: Option<(f64, f64)>) {
         let plot = Plot::new(w, h, self.ranges[input].get());
-        let gradient = gtk::cairo::LinearGradient::new(0.0, 0.0, 0.0, h);
-        gradient.add_color_stop_rgb(0.0, 0.095, 0.105, 0.12);
-        gradient.add_color_stop_rgb(1.0, 0.035, 0.04, 0.05);
-        let _ = cr.set_source(&gradient);
+        cr.set_source_rgb(0.065, 0.065, 0.065);
         let _ = cr.paint();
         cr.set_line_width(1.0);
         for decade in [10.0, 100.0, 1000.0, 10000.0] {
             for multiple in 1..10 {
                 let f = decade * f64::from(multiple);
                 if !(20.0..=20000.0).contains(&f) { continue; }
-                cr.set_source_rgba(0.75, 0.81, 0.88, if multiple == 1 { 0.14 } else { 0.055 });
+                cr.set_source_rgba(1.0, 1.0, 1.0, if multiple == 1 { 0.18 } else { 0.07 });
                 cr.move_to(plot.x(f).round() + 0.5, plot.y);
                 cr.line_to(plot.x(f).round() + 0.5, plot.y + plot.h);
                 let _ = cr.stroke();
@@ -741,14 +760,14 @@ impl Eq {
         for n in -4..=4 {
             let db = f64::from(n) * plot.range / 4.0;
             let y = plot.y(db).round() + 0.5;
-            cr.set_source_rgba(0.75, 0.81, 0.88, if n == 0 { 0.28 } else { 0.09 });
+            cr.set_source_rgba(1.0, 1.0, 1.0, if n == 0 { 0.32 } else { 0.12 });
             cr.move_to(plot.x, y);
             cr.line_to(plot.x + plot.w, y);
             let _ = cr.stroke();
-            cr.set_source_rgb(0.62, 0.67, 0.72);
-            text(cr, plot.x + plot.w + 10.0, y + 4.0, 10.0, &format!("{db:+.0}"));
+            cr.set_source_rgb(0.72, 0.72, 0.72);
+            if n % 2 == 0 { text(cr, plot.x + plot.w + 10.0, y + 4.0, 10.0, &format!("{db:+.0}")); }
         }
-        cr.set_source_rgb(0.64, 0.69, 0.74);
+        cr.set_source_rgb(0.72, 0.72, 0.72);
         for (f, label) in FREQ_LABELS {
             text(cr, plot.x(f) - if f == 20.0 { 0.0 } else { 9.0 }, h - 12.0, 10.0, label);
         }
@@ -780,13 +799,13 @@ impl Eq {
         for (k, sample) in samples.iter().enumerate() { cr.line_to(plot.x + k as f64 / count as f64 * plot.w, plot.y(sample.iter().sum())); }
         cr.line_to(plot.x + plot.w, plot.y(0.0));
         cr.close_path();
-        cr.set_source_rgba(0.84, 0.93, 0.59, if on { 0.09 } else { 0.025 });
+        cr.set_source_rgba(0.886, 0.137, 0.102, if on { 0.09 } else { 0.025 });
         let _ = cr.fill();
         for (k, sample) in samples.iter().enumerate() {
             let (x, y) = (plot.x + k as f64 / count as f64 * plot.w, plot.y(sample.iter().sum()));
             if k == 0 { cr.move_to(x, y); } else { cr.line_to(x, y); }
         }
-        if on { cr.set_source_rgb(0.88, 0.96, 0.64); } else { cr.set_source_rgb(0.46, 0.49, 0.51); }
+        if on { cr.set_source_rgb(0.95, 0.95, 0.95); } else { cr.set_source_rgb(0.55, 0.55, 0.55); }
         cr.set_line_width(2.5);
         let _ = cr.stroke();
         if let Some((x, y)) = pointer.filter(|(x, y)| plot.contains(*x, *y)) {
@@ -824,18 +843,17 @@ impl Eq {
             if enabled { cr.set_source_rgb(0.04, 0.05, 0.055); } else { cr.set_source_rgb(r, g, b); }
             text(cr, x - 3.5, y + 4.0, 11.0, &(n + 1).to_string());
         }
-        cr.set_source_rgb(0.72, 0.77, 0.81);
+        cr.set_source_rgb(0.76, 0.76, 0.76);
         let readout = if let Some((x, _)) = pointer.filter(|(x, y)| plot.contains(*x, *y)) {
             let freq = plot.freq(x);
             format!("{freq:.0} Hz   ·   {}   ·   {:+.1} dB", note_name(freq), if on { db_at(&coeffs, freq) } else { 0.0 })
         } else if on { "Drag a band to shape your sound".to_owned() } else { "EQ bypassed · edit to prepare your curve".to_owned() };
         text(cr, 24.0, 25.0, 11.0, &readout);
-        if area.has_focus() {
-            cr.set_source_rgba(0.88, 0.96, 0.64, 0.6);
-            cr.set_line_width(1.0);
-            cr.rectangle(0.5, 0.5, w - 1.0, h - 1.0);
-            let _ = cr.stroke();
-        }
+        if area.has_focus() { cr.set_source_rgb(0.886, 0.137, 0.102); }
+        else { cr.set_source_rgb(0.3, 0.3, 0.3); }
+        cr.set_line_width(1.0);
+        cr.rectangle(0.5, 0.5, w - 1.0, h - 1.0);
+        let _ = cr.stroke();
     }
     fn band_menu(self: &Rc<Self>, input: usize, band: usize, widget: &gtk::Widget, x: f64, y: f64) {
         let menu = gtk::Popover::new();
@@ -879,6 +897,8 @@ impl Eq {
         let controls = gtk::Box::new(gtk::Orientation::Vertical, 10);
         let switches = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         let polarity = gtk::ToggleButton::with_label("Polarity 180°");
+        polarity.add_css_class("key");
+        polarity.add_css_class("key-s");
         polarity.set_tooltip_text(Some("Invert microphone polarity"));
         let me = self.clone();
         polarity.connect_toggled(move |b| {
@@ -919,9 +939,9 @@ impl Eq {
         graph.set_draw_func(move |_, cr, w, h| {
             let (w, h) = (f64::from(w), f64::from(h));
             let (left, top, width, height) = (8.0, 14.0, w - 44.0, h - 32.0);
-            cr.set_source_rgb(0.055, 0.065, 0.075); let _ = cr.paint();
+            cr.set_source_rgb(0.065, 0.065, 0.065); let _ = cr.paint();
             cr.set_line_width(1.0);
-            cr.set_source_rgba(0.75, 0.81, 0.88, 0.15);
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.15);
             for f in [100.0, 1000.0, 10000.0] {
                 let x = left + x_of(f, width);
                 cr.move_to(x, top); cr.line_to(x, top + height);
@@ -932,7 +952,7 @@ impl Eq {
                 cr.move_to(left, y); cr.line_to(left + width, y);
             }
             let _ = cr.stroke();
-            cr.set_source_rgb(0.65, 0.71, 0.76);
+            cr.set_source_rgb(0.72, 0.72, 0.72);
             text(cr, left, h - 4.0, 9.0, "20 Hz");
             text(cr, left + width - 25.0, h - 4.0, 9.0, "20k");
             text(cr, left + width + 5.0, top + 3.0, 9.0, "0°");
@@ -952,7 +972,7 @@ impl Eq {
                 let (x, y) = (left + fraction * width, top - (phase + offset) / span * height);
                 if n == 0 { cr.move_to(x, y); } else { cr.line_to(x, y); }
             }
-            if me.phase_on[input].get() || me.polarity[input].get() { cr.set_source_rgb(0.64, 0.76, 0.87); }
+            if me.phase_on[input].get() || me.polarity[input].get() { cr.set_source_rgb(0.886, 0.137, 0.102); }
             else { cr.set_source_rgb(0.38, 0.43, 0.47); }
             cr.set_line_width(1.6); let _ = cr.stroke();
         });
@@ -966,6 +986,7 @@ impl Eq {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     fn eq() -> Rc<Eq> { Eq::new(std::sync::mpsc::channel().0) }
 
     #[test]

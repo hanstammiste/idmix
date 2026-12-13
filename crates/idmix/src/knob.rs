@@ -1,4 +1,4 @@
-//! Horizontal-drag dial shared by channel and processing controls.
+//! Two-axis drag dial shared by channel and processing controls.
 use std::cell::{Cell, RefCell};
 use std::f64::consts::PI;
 use std::rc::Rc;
@@ -23,8 +23,8 @@ impl Range {
         if self.log { self.min * (self.max / self.min).powf(position) }
         else { self.min + position * (self.max - self.min) }
     }
-    fn dragged(self, value: f64, dx: f64, fine: bool) -> f64 {
-        self.value(self.position(value) + dx / DRAG_PIXELS * if fine { 0.1 } else { 1.0 })
+    fn dragged(self, value: f64, dx: f64, dy: f64, fine: bool) -> f64 {
+        self.value(self.position(value) + (dx - dy) / DRAG_PIXELS * if fine { 0.1 } else { 1.0 })
     }
     fn angle(self, value: f64) -> f64 { START + self.position(value) * SWEEP }
 }
@@ -61,7 +61,7 @@ impl Knob {
             gtk::accessible::Property::ValueMin(min),
             gtk::accessible::Property::ValueMax(max),
         ]);
-        dial.set_tooltip_text(Some("Drag left/right · Shift: fine · Wheel or arrow keys · Double-click: reset"));
+        dial.set_tooltip_text(Some("Drag right/up to increase, left/down to decrease · Shift: fine · Wheel or arrow keys · Double-click: reset"));
         let label = gtk::Label::new(None);
         label.add_css_class("knob-value");
         let stack = gtk::Stack::builder().hhomogeneous(false).vhomogeneous(false).build();
@@ -99,31 +99,35 @@ impl Knob {
             }
         });
         let drag = gtk::GestureDrag::new();
+        drag.set_propagation_phase(gtk::PropagationPhase::Capture);
         let start = Rc::new(Cell::new((default, 0.0, false)));
         let (weak, st) = (Rc::downgrade(&knob.inner), start.clone());
         drag.connect_drag_begin(move |g, _, _| {
             let Some(k) = weak.upgrade() else { return };
             k.dial.grab_focus();
             st.set((k.value.get(), 0.0, g.current_event_state().contains(gtk::gdk::ModifierType::SHIFT_MASK)));
+            g.set_state(gtk::EventSequenceState::Claimed);
         });
         let weak = Rc::downgrade(&knob.inner);
-        drag.connect_drag_update(move |g, dx, _| {
+        drag.connect_drag_update(move |g, dx, dy| {
             let Some(k) = weak.upgrade() else { return };
             let fine = g.current_event_state().contains(gtk::gdk::ModifierType::SHIFT_MASK);
             let (mut value, mut offset, old_fine) = start.get();
             if fine != old_fine {
-                value = k.value.get(); offset = dx;
+                value = k.value.get(); offset = dx - dy;
                 start.set((value, offset, fine));
             }
-            k.change(k.range.dragged(value, dx - offset, fine));
+            k.change(k.range.dragged(value, dx - offset, dy, fine));
         });
-        knob.inner.dial.add_controller(drag);
+        knob.inner.dial.add_controller(drag.clone());
         let click = gtk::GestureClick::new();
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(&knob.inner);
         click.connect_pressed(move |_, count, _, _| {
             if count == 2 && let Some(k) = weak.upgrade() { k.change(k.default); }
         });
-        knob.inner.dial.add_controller(click);
+        knob.inner.dial.add_controller(click.clone());
+        click.group_with(&drag);
         let weak = Rc::downgrade(&knob.inner);
         crate::wheel::attach_knob(&knob.inner.dial, min, max, log, move |direction, step, size| {
             if let Some(k) = weak.upgrade() {
@@ -232,7 +236,7 @@ impl Inner {
         let text = (self.fmt)(self.value.get());
         self.label.set_label(&text);
         self.dial.update_property(&[gtk::accessible::Property::ValueNow(self.value.get()), gtk::accessible::Property::ValueText(&text)]);
-        self.dial.set_tooltip_text(Some(&format!("{}: {text}\nDrag left/right · Shift: fine · Wheel or arrows · Double-click: reset", self.caption.text())));
+        self.dial.set_tooltip_text(Some(&format!("{}: {text}\nDrag right/up to increase, left/down to decrease · Shift: fine · Wheel or arrows · Double-click: reset", self.caption.text())));
         self.dial.queue_draw();
     }
     fn change(&self, value: f64) {
@@ -248,13 +252,17 @@ impl Inner {
 mod tests {
     use super::*;
     #[test]
-    fn linear_drag_and_angle_follow_horizontal_range() {
+    fn linear_drag_combines_axes_and_angle_follows_range() {
         let r = Range { min: -12.0, max: 12.0, log: false };
         assert!((r.angle(-12.0) - START).abs() < 1e-10);
         assert!((r.angle(12.0) - START - SWEEP).abs() < 1e-10);
-        assert_eq!(r.dragged(-12.0, 200.0, false), 12.0);
-        assert!((r.dragged(0.0, 100.0, true) - 1.2).abs() < 1e-10);
-        assert_eq!(r.dragged(0.0, -1000.0, false), -12.0);
+        assert_eq!(r.dragged(-12.0, 200.0, 0.0, false), 12.0);
+        assert_eq!(r.dragged(-12.0, 0.0, -200.0, false), 12.0);
+        assert_eq!(r.dragged(-12.0, 100.0, -100.0, false), 12.0);
+        assert_eq!(r.dragged(0.0, 100.0, 100.0, false), 0.0);
+        assert!((r.dragged(0.0, 50.0, -50.0, true) - 1.2).abs() < 1e-10);
+        assert_eq!(r.dragged(0.0, -1000.0, 0.0, false), -12.0);
+        assert_eq!(r.dragged(0.0, 0.0, 1000.0, false), -12.0);
     }
     #[test]
     fn logarithmic_mapping_roundtrips_and_uses_geometric_midpoint() {
@@ -262,6 +270,6 @@ mod tests {
         for value in [20.0, 100.0, 1000.0, 20000.0] {
             assert!((r.value(r.position(value)) - value).abs() < 1e-8);
         }
-        assert!((r.dragged(20.0, 100.0, false) - (20.0_f64 * 20000.0).sqrt()).abs() < 1e-8);
+        assert!((r.dragged(20.0, 50.0, -50.0, false) - (20.0_f64 * 20000.0).sqrt()).abs() < 1e-8);
     }
 }

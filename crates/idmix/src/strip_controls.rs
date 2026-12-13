@@ -41,19 +41,37 @@ pub fn pan() -> gtk::Scale {
     scale.set_draw_value(false);
     scale.set_has_origin(false);
     scale.add_css_class("pan");
-    scale.set_tooltip_text(Some("Pan · double-click or click centre to reset"));
+    scale.set_tooltip_text(Some("Pan · drag left/right · Double-click: centre · Wheel follows knob settings"));
+    // The invisible, zero-width native thumb cannot be grabbed reliably.
+    let drag = gtk::GestureDrag::new();
+    drag.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let start = std::rc::Rc::new(std::cell::Cell::new(0.0));
+    let (weak, value) = (scale.downgrade(), start.clone());
+    drag.connect_drag_begin(move |g, x, _| {
+        let Some(s) = weak.upgrade() else { return };
+        if crate::prefs::fader_jump() {
+            let rect = s.range_rect();
+            s.set_value(drag_value(-64.0, f64::from(rect.x()) - x, f64::from(rect.width()).max(1.0), -64.0, 64.0));
+        }
+        value.set(s.value());
+        s.grab_focus();
+        g.set_state(gtk::EventSequenceState::Claimed);
+    });
+    let weak = scale.downgrade();
+    drag.connect_drag_update(move |_, dx, _| {
+        let Some(s) = weak.upgrade() else { return };
+        s.set_value(drag_value(start.get(), -dx, f64::from(s.range_rect().width()).max(1.0), -64.0, 64.0));
+    });
+    scale.add_controller(drag.clone());
     let click = gtk::GestureClick::new();
     click.set_propagation_phase(gtk::PropagationPhase::Capture);
     let weak = scale.downgrade();
-    click.connect_pressed(move |g, n, x, _| {
-        if let Some(s) = weak.upgrade()
-            && (n == 2 || (x - f64::from(s.width()) / 2.0).abs() <= 5.0)
-        {
-            s.set_value(0.0);
-            g.set_state(gtk::EventSequenceState::Claimed);
-        }
+    click.connect_pressed(move |_, n, _, _| {
+        if n == 2 && let Some(s) = weak.upgrade() { s.set_value(0.0); }
     });
-    scale.add_controller(click);
+    scale.add_controller(click.clone());
+    click.group_with(&drag);
+    crate::wheel::attach_pan(&scale);
     scale
 }
 
@@ -119,6 +137,17 @@ mod tests {
         assert_eq!(pointer_value(120.0, 20.0, 100.0, 0.0, 100.0), 0.0);
         assert_eq!(pointer_value(-50.0, 20.0, 100.0, 0.0, 100.0), 100.0);
         assert_eq!(pointer_value(200.0, 20.0, 100.0, 0.0, 100.0), 0.0);
+    }
+
+    #[test]
+    fn pan_pointer_and_relative_drag_reach_centre_and_both_ends() {
+        for (x, expected) in [(8.0, -64.0), (34.0, 0.0), (60.0, 64.0)] {
+            assert_eq!(drag_value(-64.0, 8.0 - x, 52.0, -64.0, 64.0), expected);
+        }
+        assert_eq!(drag_value(16.0, 0.0, 52.0, -64.0, 64.0), 16.0);
+        assert_eq!(drag_value(16.0, 6.5, 52.0, -64.0, 64.0), 0.0);
+        assert_eq!(drag_value(0.0, -52.0, 52.0, -64.0, 64.0), 64.0);
+        assert_eq!(drag_value(0.0, 52.0, 52.0, -64.0, 64.0), -64.0);
     }
 
     #[test]

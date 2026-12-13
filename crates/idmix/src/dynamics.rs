@@ -137,9 +137,11 @@ pub fn panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
     });
 
     let drag = gtk::GestureDrag::new();
+    drag.set_propagation_phase(gtk::PropagationPhase::Capture);
     let start: Rc<Cell<(f64, f64)>> = Rc::default();
     let (u, st, pend) = (ui.clone(), start.clone(), pending.clone());
-    drag.connect_drag_begin(move |_, _, _| {
+    drag.connect_drag_begin(move |g, _, _| {
+        g.set_state(gtk::EventSequenceState::Claimed);
         let v = u.values.borrow();
         let num = |c: Ctl, d: f64| v.get(&c).map_or(d, |x| x.as_f64());
         st.set((num(Ctl::CompThreshold(a), -18.0), num(Ctl::CompMakeup(a), 0.0)));
