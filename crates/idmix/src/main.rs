@@ -342,7 +342,7 @@ impl Ui {
             .get(&Ctl::Gain(a as u8))
             .into_iter()
             .flatten()
-            .find_map(|b| if let Binding::Scale(s) = b { Some(s.value()) } else { None })
+            .find_map(|b| if let Binding::Knob(k) = b { Some(k.value().round()) } else { None })
             .unwrap_or(0.0)
     }
 
@@ -627,7 +627,7 @@ fn phantom(ui: &Rc<Ui>, a: u8) -> gtk::Button {
     let on = Rc::new(Cell::new(false));
     // Fill fraction 0..=1 while holding.
     let fill = Rc::new(Cell::new(0.0f64));
-    let area = gtk::DrawingArea::builder().content_width(150).content_height(34).build();
+    let area = gtk::DrawingArea::builder().content_width(80).content_height(34).build();
     let (o, f) = (on.clone(), fill.clone());
     area.set_draw_func(move |_, cr, w, h| {
         let (w, h) = (f64::from(w), f64::from(h));
@@ -660,7 +660,7 @@ fn phantom(ui: &Rc<Ui>, a: u8) -> gtk::Button {
         if o.get() || secs <= 0.0 {
             return;
         }
-        l.set_label("Keep holding…");
+        l.set_label("Holding…");
         let start = std::time::Instant::now();
         let (t3, f2) = (t.clone(), f.clone());
         ar.add_tick_callback(move |a, _| {
@@ -706,10 +706,10 @@ fn phantom(ui: &Rc<Ui>, a: u8) -> gtk::Button {
             u.send(ctl, Value::Bool(true));
         } else {
             // A plain click explains itself on the button, then the label returns.
-            l.set_label("Hold to turn on");
+            l.set_label("Hold for 48V");
             let (l, o) = (l.clone(), o.clone());
             glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
-                if l.label() == "Hold to turn on" {
+                if l.label() == "Hold for 48V" {
                     l.set_label(phantom_label(o.get()));
                 }
             });
@@ -1058,49 +1058,43 @@ fn smartgain_settings(ui: &Rc<Ui>) -> adw::PreferencesPage {
     p
 }
 
-/// A mic input as a channel panel: gain fader with the input meter, the gain in big figures,
-/// 48V, mute, and the preamp's character switches as chips.
+/// Compact preamp controls; the surrounding viewport keeps their minimum out of row sizing.
 fn channel_panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
-    let panel = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).width_request(268).hexpand(false).valign(gtk::Align::Start).css_classes(["channel", "strip"]).build();
-    let heading = gtk::Box::builder().spacing(8).build();
-    heading.append(&gtk::Label::builder().label(format!("Input {}", a + 1)).xalign(0.0).hexpand(true).css_classes(["heading-l"]).build());
-    panel.append(&heading);
-    let row = gtk::Box::builder().spacing(8).vexpand(true).build();
-    let fader_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-    let gain = slider(0.0, 75.0, 1.0);
-    wheel::attach(&gain, wheel::Kind::Gain, 0.0, 75.0, |v| v, |v| v);
-    gain.set_orientation(gtk::Orientation::Vertical);
-    gain.set_inverted(true);
-    gain.add_css_class("fader");
-    gain.add_css_class("small");
-    gain.set_size_request(-1, 128);
-    gain.set_vexpand(true);
-    for v in [0.0, 20.0, 40.0, 60.0, 75.0] {
-        gain.add_mark(v, gtk::PositionType::Left, Some(&format!("{v:.0}")));
-    }
-    let value = gtk::Label::builder().label("0 dB").xalign(0.0).css_classes(["value-l"]).build();
-    let (u, v) = (ui.clone(), value.clone());
-    gain.connect_value_changed(move |s| {
-        v.set_label(&format!("{:.0} dB", s.value()));
-        u.send(Ctl::Gain(a), Value::Real(s.value().round()));
-    });
-    ui.bind(Ctl::Gain(a), Binding::Scale(gain.clone()));
-    fader_row.append(&gain);
-    let m = meter_widget(ui, MeterGroup::Inputs, a as usize, a as usize, gtk::Orientation::Vertical);
-    m.set_content_height(128);
-    fader_row.append(&m);
-    row.append(&fader_row);
+    let panel = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4)
+        .width_request(180).hexpand(false).vexpand(true).css_classes(["channel", "strip"]).build();
+    panel.append(&gtk::Label::builder().label(format!("Input {}", a + 1)).xalign(0.0).css_classes(["heading-l"]).build());
+    let row = gtk::Box::builder().spacing(6).build();
+    let gain_meter = gtk::Box::builder().spacing(4).halign(gtk::Align::Center).build();
+    let gain = knob::Knob::new("Gain", 0.0, 75.0, 0.0, false, |v| format!("{v:.0} dB"))
+        .wheel_kind(wheel::Kind::Gain);
+    let u = ui.clone();
+    gain.connect_changed(move |v| u.send(Ctl::Gain(a), Value::Real(v.round())));
+    gain.root.set_valign(gtk::Align::Center);
+    gain_meter.append(&gain.root);
+    ui.bind(Ctl::Gain(a), Binding::Knob(gain));
+    let meter = meter_widget(ui, MeterGroup::Inputs, a as usize, a as usize, gtk::Orientation::Vertical);
+    meter.set_content_height(60);
+    gain_meter.append(&meter);
+    row.append(&gain_meter);
+    let trim = knob::Knob::new("Trim", 0.0, 15.0, 0.0, false, |v| format!("{v:.0} dB"));
+    trim.root.set_valign(gtk::Align::Center);
+    trim.root.set_tooltip_text(Some("Digital preamp trim"));
+    let u = ui.clone();
+    trim.connect_changed(move |v| u.send(Ctl::Trim(a), Value::Real(v.round())));
+    row.append(&trim.root);
+    ui.bind(Ctl::Trim(a), Binding::Knob(trim));
+    panel.append(&row);
 
-    let side = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).hexpand(true).build();
-    side.append(&value);
-    side.append(&phantom(ui, a));
+    let keys = gtk::Box::builder().spacing(4).build();
+    keys.append(&phantom(ui, a));
     let mute = gtk::ToggleButton::with_label("Mute");
     mute.add_css_class("key");
     mute.add_css_class("key-s");
     let u = ui.clone();
     mute.connect_toggled(move |b| u.send(Ctl::InMute(a), Value::Bool(b.is_active())));
     ui.bind(Ctl::InMute(a), Binding::Toggle(mute.clone()));
-    side.append(&mute);
+    keys.append(&mute);
+    panel.append(&keys);
     let chips = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
     let character = gtk::Box::builder().spacing(4).homogeneous(true).build();
     // GLOW, as on the hardware: HMX and LIFT together.
@@ -1149,17 +1143,11 @@ fn channel_panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
         items.push((b, value));
     }
     ui.bind(Ctl::Impedance(a), Binding::Segment(items));
-    side.append(&chips);
-    side.append(&gtk::Label::builder().label("ORBIT").xalign(0.0).css_classes(["small-label"]).build());
-    side.append(&seg);
-    let trim = knob::Knob::new("Trim", 0.0, 15.0, 0.0, false, |v| format!("{v:.0} dB"));
-    trim.root.set_tooltip_text(Some("Digital preamp trim"));
-    let u = ui.clone();
-    trim.connect_changed(move |v| u.send(Ctl::Trim(a), Value::Real(v.round())));
-    side.append(&trim.root);
-    ui.bind(Ctl::Trim(a), Binding::Knob(trim));
-    row.append(&side);
-    panel.append(&row);
+    panel.append(&chips);
+    let orbit = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
+    orbit.append(&gtk::Label::builder().label("ORBIT").xalign(0.0).css_classes(["small-label"]).build());
+    orbit.append(&seg);
+    panel.append(&orbit);
     panel
 }
 
@@ -1220,8 +1208,9 @@ fn processing(ui: &Rc<Ui>, a: u8) -> gtk::Box {
     panel
 }
 
-fn inputs_row(ui: &Rc<Ui>) -> gtk::Box {
+fn inputs_row(ui: &Rc<Ui>, wheel_host: &gtk::Box) -> gtk::Box {
     let (row, reverb) = ui.mixer.page(
+        wheel_host,
         &|a, b| meter_widget(ui, MeterGroup::Inputs, a, b, gtk::Orientation::Vertical),
         &|a, b| meter_widget(ui, MeterGroup::Mixes, a, b, gtk::Orientation::Vertical),
         &|inputs, container| {
@@ -1232,9 +1221,12 @@ fn inputs_row(ui: &Rc<Ui>) -> gtk::Box {
                 if i < controls::MIC_INPUTS as usize {
                     let b = gtk::ToggleButton::builder().label(format!("Pre {}", i + 1)).css_classes(["strip-tool"]).build();
                     let panel = channel_panel(ui, i as u8);
-                    panel.set_visible(false);
-                    container.append(&panel);
-                    let p = panel.downgrade();
+                    let viewport = gtk::ScrolledWindow::builder().child(&panel).width_request(180)
+                        .hscrollbar_policy(gtk::PolicyType::Never).vscrollbar_policy(gtk::PolicyType::Automatic)
+                        .propagate_natural_height(false).vexpand(true).build();
+                    viewport.set_visible(false);
+                    container.append(&viewport);
+                    let p = viewport.downgrade();
                     b.connect_toggled(move |b| {
                         if let Some(p) = p.upgrade() { p.set_visible(b.is_active()); }
                     });
@@ -1243,14 +1235,16 @@ fn inputs_row(ui: &Rc<Ui>) -> gtk::Box {
                 let stereo = !mic && inputs.len() == 2;
                 let label = if mic || stereo { "FX" } else if i.is_multiple_of(2) { "FX L" } else { "FX R" };
                 let b = gtk::ToggleButton::builder().label(label).css_classes(["strip-tool"]).build();
-                let slot = gtk::Box::builder().hexpand(false).build();
+                let slot = gtk::ScrolledWindow::builder().width_request(1000).hexpand(false).vexpand(true)
+                    .hscrollbar_policy(gtk::PolicyType::Never).vscrollbar_policy(gtk::PolicyType::Automatic)
+                    .propagate_natural_height(false).build();
                 slot.set_visible(false);
                 container.append(&slot);
                 let (u, slot) = (ui.clone(), slot.downgrade());
                 b.connect_toggled(move |b| {
                     let Some(slot) = slot.upgrade() else { return };
-                    if b.is_active() && slot.first_child().is_none() {
-                        slot.append(&processing(&u, i as u8));
+                    if b.is_active() && slot.child().is_none() {
+                        slot.set_child(Some(&processing(&u, i as u8)));
                     }
                     slot.set_visible(b.is_active());
                 });
@@ -1269,15 +1263,14 @@ fn console_page(ui: &Rc<Ui>) -> gtk::Stack {
     let detail = gtk::Stack::builder().hhomogeneous(false).vhomogeneous(false).build();
     let board = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(0).vexpand(true)
         .margin_start(12).margin_end(12).build();
-    for (label, content) in [
-        ("INPUTS", inputs_row(ui)),
-        ("OUTPUTS", outputs_row(ui)),
-        ("MONITOR", monitor_row(ui)),
-    ] {
+    for label in ["INPUTS", "OUTPUTS", "MONITOR"] {
         if label != "INPUTS" {
             board.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         }
         let row = gtk::Box::builder().spacing(12).css_classes(["console-row"]).build();
+        let content = if label == "INPUTS" { inputs_row(ui, &row) }
+            else if label == "OUTPUTS" { outputs_row(ui) }
+            else { monitor_row(ui) };
         let rail = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).width_request(76).build();
         rail.append(&gtk::Label::builder().label(label).xalign(0.0).css_classes(["small-label"]).build());
         if label == "INPUTS" {
@@ -1315,7 +1308,7 @@ fn device_page(ui: &Rc<Ui>) -> adw::PreferencesPage {
     combo(ui, &g, "FN button", Ctl::FnAssign, controls::FN_ASSIGNMENTS);
     switch(ui, &g, "Volume knob press mutes", Ctl::GlobalMute);
     meter_settings(ui, &p);
-    let g = group(&p, "Faders");
+    let g = group(&p, "Faders and knobs");
     let jump = adw::SwitchRow::builder()
         .title("Click on a fader jumps to that level")
         .subtitle("Off: drag the cap to adjust. On: clicking the track jumps immediately.")
@@ -1324,8 +1317,19 @@ fn device_page(ui: &Rc<Ui>) -> adw::PreferencesPage {
     jump.connect_active_notify(|r| prefs::set_fader_jump(r.is_active()));
     g.add(&jump);
     let wheel_prefs = prefs::fader_wheel();
+    let targets = adw::ComboRow::builder()
+        .title("Mouse wheel changes")
+        .model(&gtk::StringList::new(&["Faders and knobs", "Faders only", "Knobs only", "Nothing"]))
+        .selected(wheel_prefs.targets)
+        .build();
+    targets.connect_selected_notify(|r| {
+        let mut prefs = prefs::fader_wheel();
+        prefs.targets = r.selected();
+        prefs::set_fader_wheel(prefs);
+    });
+    g.add(&targets);
     let when = adw::ComboRow::builder()
-        .title("Mouse wheel changes a fader")
+        .title("When the wheel changes a control")
         .model(&gtk::StringList::new(&["Always", "Only while a key is held"]))
         .selected(u32::from(wheel_prefs.require_key))
         .build();
@@ -1349,7 +1353,7 @@ fn device_page(ui: &Rc<Ui>) -> adw::PreferencesPage {
     });
     let step = adw::ComboRow::builder()
         .title("Wheel step size")
-        .subtitle("Steps in dB; Fine uses 0.1 dB for mixes and 1 dB for volume and gain")
+        .subtitle("Fine: 0.1 dB for mixes, 1 dB for volume and gain; knobs use their natural units")
         .model(&gtk::StringList::new(&["Large", "Medium", "Fine"]))
         .selected(wheel_prefs.step)
         .build();

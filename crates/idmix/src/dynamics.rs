@@ -52,7 +52,7 @@ fn transfer(inp: f64, thr: f64, ratio: f64, makeup: f64, mix: f64) -> f64 {
 }
 
 pub fn panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
-    let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).hexpand(true).build();
+    let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).hexpand(true).vexpand(true).build();
     let header = gtk::Box::builder().spacing(10).css_classes(["comp-header"]).build();
     header.append(&gtk::Label::builder().label("Compressor").xalign(0.0).hexpand(true).css_classes(["heading-l"]).build());
     let state = gtk::Label::builder().label("OFF").css_classes(["comp-state"]).build();
@@ -60,7 +60,7 @@ pub fn panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
     header.append(&state);
     header.append(&switch);
     col.append(&header);
-    let area = gtk::DrawingArea::builder().content_height(140).hexpand(true).vexpand(true).build();
+    let area = gtk::DrawingArea::builder().content_height(72).hexpand(true).vexpand(true).build();
     // While dragging, the curve follows the pointer until the device confirms the values.
     let pending: Rc<Cell<Option<(f64, f64)>>> = Rc::default();
     let (u, pend) = (ui.clone(), pending.clone());

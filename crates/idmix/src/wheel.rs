@@ -1,4 +1,4 @@
-//! Shared fader wheel handling; steps are on a dB grid, never on the tapered travel.
+//! Shared fader and knob wheel handling; steps use the value domain, not tapered travel.
 
 use gtk::{gdk, glib, prelude::*};
 use idmix_core::controls::FLOOR_DB;
@@ -15,13 +15,71 @@ impl Kind {
     /// output and monitor 5 / 3 / 1; input gain 5 / 1 / 1.
     /// Mix values are displayed at 0.1 dB and encoded as 1/256 dB;
     /// volume and gain retain the app's integer-dB device controls.
-    fn steps(self) -> [f64; 3] {
+    pub(crate) fn steps(self) -> [f64; 3] {
         match self {
             Self::Mix => [3.0, 1.0, 0.1],
             Self::Volume => [5.0, 3.0, 1.0],
             Self::Gain => [5.0, 1.0, 1.0],
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum Target { Fader, Knob }
+
+fn allowed(prefs: crate::prefs::FaderWheel, target: Target, state: gdk::ModifierType) -> bool {
+    let enabled = match target {
+        Target::Fader => prefs.targets == 0 || prefs.targets == 1,
+        Target::Knob => prefs.targets == 0 || prefs.targets == 2,
+    };
+    let modifier = [gdk::ModifierType::CONTROL_MASK, gdk::ModifierType::SHIFT_MASK,
+        gdk::ModifierType::ALT_MASK, gdk::ModifierType::SUPER_MASK][prefs.key as usize];
+    enabled && (!prefs.require_key || state.contains(modifier))
+}
+
+fn connect(widget: &impl IsA<gtk::Widget>, target: Target, change: impl Fn(f64, usize) + 'static) {
+    let wheel = gtk::EventControllerScroll::new(
+        gtk::EventControllerScrollFlags::VERTICAL | gtk::EventControllerScrollFlags::DISCRETE,
+    );
+    wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
+    wheel.connect_scroll(move |c, _, dy| {
+        let prefs = crate::prefs::fader_wheel();
+        if dy == 0.0 || !allowed(prefs, target, c.current_event_state()) {
+            return glib::Propagation::Proceed;
+        }
+        change(-dy, prefs.step as usize);
+        glib::Propagation::Stop
+    });
+    widget.add_controller(wheel);
+}
+
+/// Natural units: 1 for dB, Hz, ms, degrees and percentage-position knobs;
+/// 0.01 for normalised values and small logarithmic ratios (Q).
+/// Large/Medium round range/20 and range/50 up to a clean 1/2/5 decade.
+fn knob_steps(min: f64, max: f64, log: bool) -> [f64; 3] {
+    let unit: f64 = if max - min <= 1.0 || (log && max <= 20.0) { 0.01 } else { 1.0 };
+    let clean = |divisor: f64| {
+        let raw = ((max - min) / divisor).max(unit);
+        let decade = 10.0_f64.powf(raw.log10().floor());
+        [1.0, 2.0, 5.0, 10.0].into_iter().map(|n| n * decade)
+            .find(|step| *step >= raw - 1e-12).unwrap_or(raw).max(unit)
+    };
+    [clean(20.0), clean(50.0), unit]
+}
+
+pub fn attach_knob(
+    widget: &impl IsA<gtk::Widget>,
+    min: f64,
+    max: f64,
+    log: bool,
+    change: impl Fn(f64, f64, usize) + 'static,
+) {
+    let steps = knob_steps(min, max, log);
+    connect(widget, Target::Knob, move |direction, size| change(direction, steps[size], size));
+}
+
+pub fn knob_value(value: f64, direction: f64, step: f64, min: f64, max: f64) -> f64 {
+    next(value, direction, step, min, max)
 }
 
 fn next(db: f64, direction: f64, step: f64, min: f64, max: f64) -> f64 {
@@ -53,30 +111,48 @@ pub fn attach(
     }
     // GTK must not round tapered positions before the dB callback sees them.
     scale.set_round_digits(-1);
-    let wheel = gtk::EventControllerScroll::new(
-        gtk::EventControllerScrollFlags::VERTICAL | gtk::EventControllerScrollFlags::DISCRETE,
-    );
-    wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
-    wheel.connect_scroll(move |c, _, dy| {
-        let prefs = crate::prefs::fader_wheel();
-        let modifier = [gdk::ModifierType::CONTROL_MASK, gdk::ModifierType::SHIFT_MASK,
-            gdk::ModifierType::ALT_MASK, gdk::ModifierType::SUPER_MASK][prefs.key as usize];
-        if (prefs.require_key && !c.current_event_state().contains(modifier)) || dy == 0.0 {
-            return glib::Propagation::Proceed;
-        }
-        if let Some(scale) = c.widget().and_downcast::<gtk::Scale>() {
-            let step = kind.steps()[prefs.step as usize];
-            let db = next(to_db(scale.value()), -dy, step, min, max);
+    let weak = scale.downgrade();
+    connect(scale, Target::Fader, move |direction, size| {
+        if let Some(scale) = weak.upgrade() {
+            let db = next(to_db(scale.value()), direction, kind.steps()[size], min, max);
             scale.set_value(to_position(db));
         }
-        glib::Propagation::Stop
     });
-    scale.add_controller(wheel);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_targets_and_all_modifier_keys_gate_both_controls() {
+        let modifiers = [gdk::ModifierType::CONTROL_MASK, gdk::ModifierType::SHIFT_MASK,
+            gdk::ModifierType::ALT_MASK, gdk::ModifierType::SUPER_MASK];
+        for targets in 0..4 {
+            for target in [Target::Fader, Target::Knob] {
+                let enabled = targets == 0 || matches!((targets, target), (1, Target::Fader) | (2, Target::Knob));
+                for (key, modifier) in modifiers.into_iter().enumerate() {
+                    let mut prefs = crate::prefs::FaderWheel { targets, require_key: true, key: key as u32, step: 1 };
+                    assert!(!allowed(prefs, target, gdk::ModifierType::empty()));
+                    assert_eq!(allowed(prefs, target, modifier), enabled);
+                    assert!(!allowed(prefs, target, modifiers[(key + 1) % 4]));
+                    prefs.require_key = false;
+                    assert_eq!(allowed(prefs, target, gdk::ModifierType::empty()), enabled);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn knob_steps_are_clean_and_snap_to_natural_units() {
+        assert_eq!(knob_steps(0.0, 1.0, false), [0.05, 0.02, 0.01]);
+        assert_eq!(knob_steps(-12.0, 12.0, false), [2.0, 1.0, 1.0]);
+        assert_eq!(knob_steps(20.0, 20000.0, true), [1000.0, 500.0, 1.0]);
+        assert_eq!(knob_steps(0.5, 12.0, true), [1.0, 0.5, 0.01]);
+        assert_eq!(knob_value(2.4, 1.0, 1.0, 0.0, 15.0), 3.0);
+        assert_eq!(knob_value(14.9, 1.0, 1.0, 0.0, 15.0), 15.0);
+        assert_eq!(knob_value(20.0, -1.0, 1.0, 20.0, 20000.0), 20.0);
+    }
 
     #[test]
     fn each_kind_and_step_hits_unity_and_clamps() {

@@ -65,6 +65,7 @@ pub fn set_phantom_hold(secs: f64) {
 
 #[derive(Clone, Copy)]
 pub struct FaderWheel {
+    pub targets: u32,
     pub require_key: bool,
     pub key: u32,
     pub step: u32,
@@ -72,6 +73,7 @@ pub struct FaderWheel {
 
 thread_local! {
     static FADER_WHEEL: std::cell::Cell<FaderWheel> = std::cell::Cell::new(FaderWheel {
+        targets: get("wheel_targets").and_then(|v| v.parse().ok()).filter(|v| *v < 4).unwrap_or(0),
         require_key: get("fader_wheel_key_required").is_some_and(|v| v == "true"),
         key: get("fader_wheel_key").and_then(|v| v.parse().ok()).filter(|v| *v < 4).unwrap_or(0),
         step: get("fader_wheel_step").and_then(|v| v.parse().ok()).filter(|v| *v < 3).unwrap_or(1),
@@ -84,6 +86,7 @@ pub fn fader_wheel() -> FaderWheel {
 
 pub fn set_fader_wheel(prefs: FaderWheel) {
     FADER_WHEEL.set(prefs);
+    set("wheel_targets", &prefs.targets.to_string());
     set("fader_wheel_key_required", if prefs.require_key { "true" } else { "false" });
     set("fader_wheel_key", &prefs.key.to_string());
     set("fader_wheel_step", &prefs.step.to_string());

@@ -4,6 +4,32 @@ pub fn drag_value(start: f64, delta: f64, travel: f64, lower: f64, upper: f64) -
     (start - delta / travel * (upper - lower)).clamp(lower, upper)
 }
 
+fn row_scroll_delta(dx: f64, dy: f64, surface: bool) -> f64 {
+    let delta = if dx != 0.0 { dx } else { dy };
+    delta * if surface { 1.0 } else { 48.0 }
+}
+
+/// Bubble after the controls, so enabled fader/knob wheel handlers get first refusal.
+pub fn horizontal_scroll(board: &gtk::Box, scroll: &gtk::ScrolledWindow) {
+    let controller = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+    controller.set_propagation_phase(gtk::PropagationPhase::Bubble);
+    let weak = scroll.downgrade();
+    controller.connect_scroll(move |controller, dx, dy| {
+        let Some(scroll) = weak.upgrade() else { return gtk::glib::Propagation::Proceed };
+        if !scroll.is_mapped() {
+            return gtk::glib::Propagation::Proceed;
+        }
+        let adjustment = scroll.hadjustment();
+        if adjustment.upper() <= adjustment.page_size() {
+            return gtk::glib::Propagation::Proceed;
+        }
+        let delta = row_scroll_delta(dx, dy, controller.unit() == gtk::gdk::ScrollUnit::Surface);
+        adjustment.set_value(adjustment.value() + delta);
+        gtk::glib::Propagation::Stop
+    });
+    board.add_controller(controller);
+}
+
 /// The adjustment is shared with the accessible, keyboard-operable scale.
 pub fn pan() -> gtk::Scale {
     let scale = crate::slider(-64.0, 64.0, 1.0);
@@ -71,7 +97,16 @@ pub fn reverb(adjustment: &gtk::Adjustment) -> gtk::Box {
 
 #[cfg(test)]
 mod tests {
-    use super::drag_value;
+    use super::{drag_value, row_scroll_delta};
+
+    #[test]
+    fn row_wheel_maps_vertical_and_preserves_trackpad_horizontal_pixels() {
+        assert_eq!(row_scroll_delta(0.0, 1.0, false), 48.0);
+        assert_eq!(row_scroll_delta(-2.0, 0.0, false), -96.0);
+        assert_eq!(row_scroll_delta(2.5, 0.0, true), 2.5);
+        assert_eq!(row_scroll_delta(0.0, -3.5, true), -3.5);
+        assert_eq!(row_scroll_delta(4.0, 1.0, true), 4.0);
+    }
 
     #[test]
     fn grabbing_does_not_jump_and_relative_drag_reaches_both_limits() {

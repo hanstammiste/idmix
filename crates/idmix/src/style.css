@@ -159,6 +159,7 @@ button.key.key-s { min-height: 36px; font-size: 13px; padding: 0 8px; }
 .console-row { padding: 4px 0; }
 .console-row .strip { padding: 3px 4px; }
 .console-row .channel { padding: 6px 10px; background: alpha(currentColor, 0.035); }
+.console-row .channel .knob-control { min-width: 64px; }
 .console-row .fx-panel { padding: 6px 10px; background: alpha(currentColor, 0.035); }
 .console-row .fx-panel .eq-header { padding: 4px 10px; }
 .console-row .fx-panel .eq-header .title-3 { font-size: 18px; }

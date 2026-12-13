@@ -300,7 +300,7 @@ impl Eq {
             let i = e.input;
             let n = self.selected[i].get();
             let b = self.bands.borrow()[i][n];
-            e.title.set_label(&format!("Band {}", n + 1));
+            e.title.set_label(&format!("Band {} · shape", n + 1));
             for (button, t) in e.types.iter().zip(TYPES) { button.set_active(t.1 == b.kind); }
             e.fields[0].set_value(b.freq);
             e.fields[1].set_value(b.gain_db);
@@ -334,7 +334,7 @@ impl Eq {
         panel.add_css_class("eq-panel");
         panel.set_hexpand(true);
         panel.set_vexpand(true);
-        panel.set_size_request(640, 320);
+        panel.set_size_request(640, -1);
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         header.add_css_class("eq-header");
         let title = gtk::Label::new(Some("Equalizer"));
@@ -386,7 +386,6 @@ impl Eq {
         title.add_css_class("heading");
         title.set_width_chars(7);
         title.set_xalign(0.0);
-        shape_row.append(&title);
         let shapes = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         shapes.add_css_class("linked");
         let mut types = Vec::new();
@@ -415,9 +414,12 @@ impl Eq {
             me.changed(input, n);
         });
         shape_row.append(&enabled);
-        editor.append(&shape_row);
-        let numbers = gtk::Box::new(gtk::Orientation::Horizontal, 24);
+        let shapes_popover = gtk::Popover::builder().child(&shape_row).build();
+        let shape_button = gtk::MenuButton::builder().child(&title).popover(&shapes_popover)
+            .tooltip_text("Band shape and enable").valign(gtk::Align::Center).build();
+        let numbers = gtk::Box::new(gtk::Orientation::Horizontal, 16);
         numbers.set_halign(gtk::Align::Center);
+        numbers.append(&shape_button);
         let fields = [
             crate::knob::Knob::new("Frequency", 20.0, 20000.0, 1000.0, true, |v| if v >= 1000.0 { format!("{:.2} kHz", v / 1000.0) } else { format!("{v:.0} Hz") }),
             crate::knob::Knob::new("Gain", -12.0, 12.0, 0.0, false, |v| format!("{v:+.1} dB")),
@@ -434,7 +436,10 @@ impl Eq {
         reset.set_valign(gtk::Align::Center);
         numbers.append(&reset);
         editor.append(&numbers);
-        panel.append(&editor);
+        let editor_scroll = gtk::ScrolledWindow::builder().child(&editor)
+            .hscrollbar_policy(gtk::PolicyType::Never).vscrollbar_policy(gtk::PolicyType::Automatic)
+            .min_content_height(76).max_content_height(96).propagate_natural_height(true).build();
+        panel.append(&editor_scroll);
         let band_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         band_bar.add_css_class("eq-band-bar");
         band_bar.set_halign(gtk::Align::Center);
@@ -482,7 +487,7 @@ impl Eq {
     }
 
     fn graph(self: &Rc<Self>, input: usize) -> gtk::DrawingArea {
-        let area = gtk::DrawingArea::builder().content_height(140).hexpand(true).vexpand(true).focusable(true).build();
+        let area = gtk::DrawingArea::builder().content_height(72).hexpand(true).vexpand(true).focusable(true).build();
         area.set_tooltip_text(Some("Drag a node: frequency + gain · Shift: fine drag · Ctrl/Alt + vertical drag or wheel over node: Q\nDouble-click node: reset · Double-click empty graph: enable a disabled bell\nRight-click node: band menu · Arrow keys: nudge selected band · Tab/Shift+Tab: cycle bands · Escape: leave graph"));
         let pointer = Rc::new(Cell::new(None::<(f64, f64)>));
         let (me, p) = (self.clone(), pointer.clone());

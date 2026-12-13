@@ -31,6 +31,7 @@ impl Range {
 
 struct Inner {
     range: Range,
+    wheel_kind: Cell<Option<crate::wheel::Kind>>,
     value: Cell<f64>,
     default: f64,
     caption: gtk::Label,
@@ -68,7 +69,7 @@ impl Knob {
         root.append(&caption);
         root.append(&dial);
         root.append(&stack);
-        let inner = Rc::new(Inner { range: Range { min, max, log }, value: Cell::new(default.clamp(min, max)), default: default.clamp(min, max), caption, dial, label, stack, fmt: Box::new(fmt), changed: RefCell::default() });
+        let inner = Rc::new(Inner { range: Range { min, max, log }, wheel_kind: Cell::new(None), value: Cell::new(default.clamp(min, max)), default: default.clamp(min, max), caption, dial, label, stack, fmt: Box::new(fmt), changed: RefCell::default() });
         let knob = Self { root: root.upcast(), inner };
         let weak = Rc::downgrade(&knob.inner);
         knob.inner.dial.set_draw_func(move |area, cr, w, h| {
@@ -123,15 +124,13 @@ impl Knob {
             if count == 2 && let Some(k) = weak.upgrade() { k.change(k.default); }
         });
         knob.inner.dial.add_controller(click);
-        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
         let weak = Rc::downgrade(&knob.inner);
-        scroll.connect_scroll(move |c, _, dy| {
+        crate::wheel::attach_knob(&knob.inner.dial, min, max, log, move |direction, step, size| {
             if let Some(k) = weak.upgrade() {
-                k.change(k.range.dragged(k.value.get(), -dy * 4.0, c.current_event_state().contains(gtk::gdk::ModifierType::SHIFT_MASK)));
+                let step = k.wheel_kind.get().map_or(step, |kind| kind.steps()[size]);
+                k.change(crate::wheel::knob_value(k.value.get(), direction, step, min, max));
             }
-            gtk::glib::Propagation::Stop
         });
-        knob.inner.dial.add_controller(scroll);
         let key = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(&knob.inner);
         key.connect_key_pressed(move |_, key, _, state| {
@@ -152,6 +151,10 @@ impl Knob {
         self.inner.stack.set_visible_child_name("value");
     }
     pub fn value(&self) -> f64 { self.inner.value.get() }
+    pub fn wheel_kind(self, kind: crate::wheel::Kind) -> Self {
+        self.inner.wheel_kind.set(Some(kind));
+        self
+    }
     pub fn connect_changed(&self, f: impl Fn(f64) + 'static) { self.inner.changed.borrow_mut().push(Box::new(f)); }
     pub fn small(self) -> Self {
         self.inner.dial.set_content_width(48);

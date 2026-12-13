@@ -806,6 +806,7 @@ impl Mixer {
     /// Only the selected mix occupies the Console's inputs row.
     pub fn page(
         self: &Rc<Self>,
+        wheel_host: &gtk::Box,
         meter: &dyn Fn(usize, usize) -> gtk::DrawingArea,
         mix_meter: &dyn Fn(usize, usize) -> gtk::DrawingArea,
         extras: &dyn Fn(&'static [usize], &gtk::Box) -> gtk::Box,
@@ -828,6 +829,8 @@ impl Mixer {
                 all_pairs.push(pairs);
             }
             let scroll = gtk::ScrolledWindow::builder().child(&board).vscrollbar_policy(gtk::PolicyType::Never).hexpand(true).vexpand(true).propagate_natural_height(true).build();
+            crate::strip_controls::horizontal_scroll(&board, &scroll);
+            crate::strip_controls::horizontal_scroll(wheel_host, &scroll);
             section.append(&scroll);
             if m == REVERB {
                 section.append(&reverb_settings);
