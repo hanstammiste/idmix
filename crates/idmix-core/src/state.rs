@@ -71,7 +71,7 @@ pub fn save(serial: &str, s: &Snapshot) -> io::Result<()> {
     let p = path(serial).ok_or_else(|| io::Error::other("no HOME or XDG_CONFIG_HOME"))?;
     fs::create_dir_all(p.parent().expect("state path has a parent"))?;
     // Write then rename, so a crash never leaves a half-written file.
-    let tmp = p.with_extension("tmp");
+    let tmp = p.with_extension("state.tmp");
     fs::write(&tmp, format(s))?;
     fs::rename(tmp, p)
 }

@@ -376,8 +376,10 @@ impl Mixer {
     }
 
     /// Called once the device's values are all read: adopts the saved state for `serial`
-    /// wherever it agrees with the device, and starts saving to that file.
-    pub fn attach(&self, serial: &str) {
+    /// wherever it agrees with the device, and starts saving to that file. `None` disables saving.
+    pub fn attach(&self, serial: Option<&str>) {
+        self.file.borrow_mut().take();
+        let Some(serial) = serial else { return };
         let Some(dir) = idmix_core::state::config_dir() else { return };
         let name: String = serial.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
         let path = dir.join(format!("{name}.mixer"));
@@ -419,7 +421,7 @@ impl Mixer {
         }
         let Some(path) = self.file.borrow().clone() else { return };
         let text = self.state.borrow().to_text();
-        let tmp = path.with_extension("tmp");
+        let tmp = path.with_extension("mixer.tmp");
         let r = std::fs::create_dir_all(path.parent().expect("file has a parent"))
             .and_then(|()| std::fs::write(&tmp, text))
             .and_then(|()| std::fs::rename(&tmp, &path));
@@ -934,6 +936,22 @@ mod tests {
         let mut back = state();
         back.read_text(&s.to_text());
         assert!(back.strips == s.strips && back.solo == s.solo && back.linked == s.linked && back.names == s.names);
+    }
+
+    #[test]
+    fn unsynced_or_demo_connection_discards_the_save_destination() {
+        let mixer = Mixer {
+            tx: std::sync::mpsc::channel().0,
+            state: RefCell::new(state()), coeffs: RefCell::default(), recent: RefCell::default(),
+            pairs: RefCell::default(), reverb_rows: RefCell::default(), masters: RefCell::default(),
+            updating: Cell::new(false), optical: Cell::new(8),
+            file: RefCell::new(Some(PathBuf::from("unused.mixer"))),
+            dirty: Cell::new(true), link_changed: RefCell::default(), mix_buttons: RefCell::default(),
+        };
+        mixer.state.borrow_mut().names[0] = "Session only".into();
+        mixer.attach(None);
+        assert!(mixer.file.borrow().is_none());
+        assert_eq!(mixer.state.borrow().names[0], "Session only");
     }
 
     #[test]

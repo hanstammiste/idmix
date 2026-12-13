@@ -1,5 +1,7 @@
 //! App preferences in `~/.config/idmix/prefs` (`key=value` lines).
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::fs;
 
 use idmix_core::state::config_dir;
@@ -24,13 +26,32 @@ impl SyncPref {
     }
 }
 
+thread_local! {
+    static DEMO: Cell<bool> = const { Cell::new(false) };
+    static DEMO_PREFS: RefCell<HashMap<String, String>> = RefCell::default();
+}
+
+pub fn set_demo(demo: bool) {
+    if DEMO.replace(demo) != demo {
+        DEMO_PREFS.with_borrow_mut(HashMap::clear);
+        FADER_WHEEL.set(load_fader_wheel());
+    }
+}
+
 fn get(key: &str) -> Option<String> {
+    if DEMO.get() {
+        return DEMO_PREFS.with_borrow(|prefs| prefs.get(key).cloned());
+    }
     let text = fs::read_to_string(config_dir()?.join("prefs")).ok()?;
     text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')).map(|v| v.trim().to_owned())
 }
 
 /// Sets one `key=value` line, keeping the others.
 fn set(key: &str, value: &str) {
+    if DEMO.get() {
+        DEMO_PREFS.with_borrow_mut(|prefs| prefs.insert(key.to_owned(), value.to_owned()));
+        return;
+    }
     let Some(dir) = config_dir() else { return };
     let path = dir.join("prefs");
     let old = fs::read_to_string(&path).unwrap_or_default();
@@ -84,13 +105,17 @@ pub struct FaderWheel {
     pub step: u32,
 }
 
-thread_local! {
-    static FADER_WHEEL: std::cell::Cell<FaderWheel> = std::cell::Cell::new(FaderWheel {
+fn load_fader_wheel() -> FaderWheel {
+    FaderWheel {
         targets: get("wheel_targets").and_then(|v| v.parse().ok()).filter(|v| *v < 4).unwrap_or(0),
         require_key: get("fader_wheel_key_required").is_some_and(|v| v == "true"),
         key: get("fader_wheel_key").and_then(|v| v.parse().ok()).filter(|v| *v < 4).unwrap_or(0),
         step: get("fader_wheel_step").and_then(|v| v.parse().ok()).filter(|v| *v < 3).unwrap_or(1),
-    });
+    }
+}
+
+thread_local! {
+    static FADER_WHEEL: Cell<FaderWheel> = Cell::new(load_fader_wheel());
 }
 
 pub fn fader_wheel() -> FaderWheel {
@@ -149,4 +174,25 @@ pub fn compressor_mix(input: u8) -> f64 {
 
 pub fn set_compressor_mix(input: u8, mix: f64) {
     set(&format!("compressor_mix_{input}"), &mix.to_string());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demo_preferences_stay_in_memory_and_reset_between_sessions() {
+        set_demo(true);
+        assert_eq!(get("sync"), None);
+        set_sync(SyncPref::RestoreSaved);
+        assert!(sync() == SyncPref::RestoreSaved);
+        set_fader_wheel(FaderWheel { targets: 3, require_key: true, key: 2, step: 0 });
+        assert_eq!(fader_wheel().targets, 3);
+        // Reset the isolated store without ever reading the real preferences.
+        DEMO.set(false);
+        set_demo(true);
+        assert_eq!(get("sync"), None);
+        assert_eq!(fader_wheel().targets, 0);
+        DEMO.set(false);
+    }
 }

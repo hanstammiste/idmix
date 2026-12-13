@@ -40,11 +40,9 @@ headerbar.band button.settings-button:focus-visible { outline: 2px solid #e2231a
 
 /* Headings carry their own weight; no tracked eyebrow labels. */
 .heading-l { font-weight: 700; font-size: 15px; }
-.hairline { border-top: 1px solid alpha(currentColor, 0.15); }
 
 .hero { font-size: 40px; font-weight: 700; letter-spacing: -0.04em; }
 .hero-unit { font-size: 13px; font-weight: 500; margin-top: 6px; }
-.ticks { font-size: 11px; color: alpha(var(--window-fg-color), 0.55); }
 .small-label { font-size: 12px; font-weight: 700; }
 .level-history { padding-bottom: 1px; }
 .smartgain-scrim { background: alpha(#000000, 0.5); }

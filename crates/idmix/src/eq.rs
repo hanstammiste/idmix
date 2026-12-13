@@ -70,6 +70,8 @@ pub struct Eq {
     device_phase: [Cell<Option<Band>>; MIC],
     has_saved: Cell<bool>,
     resolved: Cell<bool>,
+    writable: Cell<bool>,
+    panels: RefCell<Vec<gtk::Box>>,
 }
 
 #[derive(Clone, Copy)]
@@ -159,6 +161,7 @@ impl Eq {
             linked: Default::default(),
             device_bands: RefCell::new([[None; 4]; INPUTS]),
             device_phase: Default::default(), has_saved: Cell::new(false), resolved: Cell::new(false),
+            writable: Cell::new(true), panels: RefCell::default(),
         })
     }
     fn upload(&self, input: usize, band: usize) {
@@ -184,7 +187,7 @@ impl Eq {
     pub fn set_link(&self, pair: usize, on: bool) {
         if pair == 0 { return; }
         self.linked[pair].set(on);
-        if on {
+        if on && self.writable.get() {
             self.copy_processing(2 * pair, 2 * pair + 1);
             for band in 0..4 { self.upload(2 * pair + 1, band); }
             self.refresh();
@@ -232,6 +235,25 @@ impl Eq {
             if !self.enabled[input][n].get() { b.kind = FilterType::Bypass; }
             dsp::svf(&b, GRAPH_FS)
         })
+    }
+
+    pub fn set_writable(&self, writable: bool) {
+        self.writable.set(writable);
+        for panel in self.panels.borrow().iter() { panel.set_sensitive(writable); }
+    }
+
+    pub fn detach(&self) {
+        self.file.borrow_mut().take();
+    }
+
+    pub fn load_demo(&self) {
+        self.detach();
+        self.load_text("");
+        self.has_saved.set(false);
+        self.resolved.set(false);
+        *self.device_bands.borrow_mut() = [[None; 4]; INPUTS];
+        for phase in &self.device_phase { phase.set(None); }
+        self.refresh();
     }
 
     /// Loads the saved comparison copy without uploading anything.
@@ -403,6 +425,7 @@ impl Eq {
         }
     }
     fn save(&self) {
+        if !self.writable.get() { return; }
         let file = self.file.borrow();
         let Some(path) = file.as_ref() else { return };
         let mut out = String::new();
@@ -459,6 +482,8 @@ impl Eq {
     /// One expanding, self-contained input EQ and (for mic inputs) phase editor.
     pub fn panel(self: &Rc<Self>, input: usize) -> gtk::Box {
         let panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        panel.set_sensitive(self.writable.get());
+        self.panels.borrow_mut().push(panel.clone());
         panel.add_css_class("eq-panel");
         panel.set_hexpand(true);
         panel.set_vexpand(true);
@@ -1036,6 +1061,30 @@ mod tests {
         let differences = eq.differences();
         assert_eq!(differences.len(), 4);
         assert!(differences.iter().all(|line| line.starts_with("Input 1 EQ band ")));
+    }
+
+    #[test]
+    fn demo_discards_the_previous_devices_save_destination_and_host_flags() {
+        let eq = eq();
+        *eq.file.borrow_mut() = Some(PathBuf::from("unused.eq"));
+        eq.load_text("on 0 1 1 1\nbandon 0 1 0\n");
+        eq.has_saved.set(true);
+        eq.load_demo();
+        assert!(eq.file.borrow().is_none());
+        assert!(!eq.has_saved.get());
+        assert!(!eq.on[0].get() && !eq.polarity[0].get() && !eq.phase_on[0].get());
+        assert!(eq.enabled[0][1].get());
+    }
+
+    #[test]
+    fn read_only_link_does_not_change_eq_or_send_rejected_edits() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let eq = Eq::new(tx);
+        eq.bands.borrow_mut()[2][0].gain_db = 7.5;
+        eq.set_writable(false);
+        eq.set_link(1, true);
+        assert_eq!(eq.bands.borrow()[3][0], USER_BAND_DEFAULTS[0]);
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

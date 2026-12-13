@@ -100,6 +100,7 @@ struct Ui {
     input_levels: RefCell<Vec<f64>>,
     /// Running against the simulated iD2.
     demo: Cell<bool>,
+    save_session: Cell<bool>,
     banner: adw::Banner,
     mixer: Rc<mixer::Mixer>,
     console: RefCell<Option<signalmap::Console>>,
@@ -188,6 +189,9 @@ impl Ui {
                 self.level_history.clear();
                 self.shown_at.set(None);
                 self.demo.set(demo);
+                self.save_session.set(true);
+                prefs::set_demo(demo);
+                self.eq.set_writable(demo || session::writes_enabled());
                 if let Some(c) = self.status.child() {
                     c.set_visible(false);
                 }
@@ -197,7 +201,12 @@ impl Ui {
                 }
                 self.serial_reveal.set_active(false);
                 self.serial.set_subtitle("Hidden");
-                if !demo { self.eq.attach(&serial); }
+                if demo {
+                    self.eq.load_demo();
+                    self.mixer.attach(None);
+                } else {
+                    self.eq.attach(&serial);
+                }
                 *self.serial_no.borrow_mut() = serial;
                 self.firmware.set_subtitle(&firmware);
                 self.status.set_title("Reading the iD2…");
@@ -222,6 +231,7 @@ impl Ui {
                     ""
                 };
                 self.mixer.detach();
+                self.eq.detach();
                 self.status.set_title("No iD2 MK3 connected");
                 self.status.set_description(Some(&format!("{why}{hint}")));
                 self.root.set_visible_child_name("status");
@@ -425,9 +435,8 @@ impl Ui {
 
     /// Adopts the saved mixer and EQ for this device; a demo keeps its own state and saves nothing.
     fn attach_saved(&self) {
-        if !self.demo.get() {
-            self.mixer.attach(&self.serial_no.borrow());
-        }
+        let serial = self.serial_no.borrow();
+        self.mixer.attach((!self.demo.get() && self.save_session.get()).then_some(serial.as_str()));
         for pair in 1..=4 {
             self.eq.restore_link(pair, self.mixer.linked(pair));
         }
@@ -485,6 +494,7 @@ impl Ui {
     }
 
     fn choose(&self, choice: SyncChoice) {
+        self.save_session.set(choice != SyncChoice::Skip);
         self.eq.sync(choice);
         self.status.set_title("Syncing…");
         self.status.set_description(None);
@@ -1476,6 +1486,8 @@ fn settings_page(ui: &Rc<Ui>) -> adw::PreferencesPage {
 }
 
 fn build(app: &adw::Application) {
+    let demo = std::env::args().any(|a| a == "--demo");
+    prefs::set_demo(demo);
     prefs::apply_fader_jump(prefs::fader_jump());
     let stack = adw::ViewStack::new();
     let switcher = gtk::Box::builder().spacing(2).css_classes(["tabs"]).visible(false).build();
@@ -1490,7 +1502,6 @@ fn build(app: &adw::Application) {
     root.add_named(&stack, Some("main"));
 
     let (etx, erx) = async_channel::unbounded();
-    let demo = std::env::args().any(|a| a == "--demo");
     let (tx, device_thread) = session::spawn(demo, move |e| {
         let _ = etx.send_blocking(e);
     });
@@ -1541,6 +1552,7 @@ fn build(app: &adw::Application) {
         comp_graphs: RefCell::default(),
         input_levels: RefCell::default(),
         demo: Cell::new(false),
+        save_session: Cell::new(true),
         banner: adw::Banner::new("Read-only: changes are not sent to the device (set IDMIX_ENABLE_WRITES=1 to allow)"),
         serial: adw::ActionRow::builder().use_markup(false).title("Serial number").subtitle("Hidden").build(),
         serial_reveal: gtk::ToggleButton::builder().child(&navigation_icon("serial"))
@@ -1784,7 +1796,13 @@ fn main() -> glib::ExitCode {
     // The simulated device runs as its own copy, next to the real app or another demo.
     let flags = if std::env::args().any(|a| a == "--demo") { gtk::gio::ApplicationFlags::NON_UNIQUE } else { gtk::gio::ApplicationFlags::default() };
     let app = adw::Application::builder().application_id(APP_ID).flags(flags).build();
-    app.connect_activate(build);
+    app.connect_activate(|app| {
+        if let Some(window) = app.active_window() {
+            window.present();
+        } else {
+            build(app);
+        }
+    });
     // `--demo` is ours (read in `build`); GApplication would reject it as unknown.
     let args: Vec<String> = std::env::args().filter(|a| a != "--demo").collect();
     app.run_with_args(&args)

@@ -478,6 +478,12 @@ impl<'a> Conn<'a> {
 
     /// Runs until the device fails (returns the reason) or the app quits (returns None).
     fn serve(&mut self, rx: &Receiver<Cmd>, by_param: &HashMap<Param, Ctl>) -> Option<String> {
+        let result = self.serve_connected(rx, by_param);
+        self.save();
+        result
+    }
+
+    fn serve_connected(&mut self, rx: &Receiver<Cmd>, by_param: &HashMap<Param, Ctl>) -> Option<String> {
         let mut next_meter = Instant::now();
         let mut next_save = Instant::now() + SAVE_EVERY;
         let mut next_sg = Instant::now();
@@ -485,10 +491,7 @@ impl<'a> Conn<'a> {
             let first = match rx.recv_timeout(POLL) {
                 Ok(cmd) => Some(cmd),
                 Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => {
-                    self.save();
-                    return None;
-                }
+                Err(RecvTimeoutError::Disconnected) => return None,
             };
             // A fader drag queues many writes: keep only the newest value per control.
             let mut cmds: Vec<Cmd> = first.into_iter().chain(rx.try_iter()).collect();
@@ -524,11 +527,9 @@ impl<'a> Conn<'a> {
             // Pick up changes still queued on the device, so a quit saves them too.
             let r = r.and_then(|()| self.drain_changes(by_param));
             if quit {
-                self.save();
                 return None;
             }
             if let Err(e) = r {
-                self.save();
                 return Some(e.to_string());
             }
             let now = Instant::now();

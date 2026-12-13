@@ -26,6 +26,13 @@ impl Range {
     fn dragged(self, value: f64, dx: f64, dy: f64, fine: bool) -> f64 {
         self.value(self.position(value) + (dx - dy) / DRAG_PIXELS * if fine { 0.1 } else { 1.0 })
     }
+    fn update_drag(self, start: &mut (f64, f64, bool), current: f64, delta: f64, fine: bool) -> Option<f64> {
+        if fine != start.2 {
+            *start = (current, delta, fine);
+            return None;
+        }
+        Some(self.dragged(start.0, delta - start.1, 0.0, fine))
+    }
     fn angle(self, value: f64) -> f64 { START + self.position(value) * SWEEP }
 }
 
@@ -112,12 +119,10 @@ impl Knob {
         drag.connect_drag_update(move |g, dx, dy| {
             let Some(k) = weak.upgrade() else { return };
             let fine = g.current_event_state().contains(gtk::gdk::ModifierType::SHIFT_MASK);
-            let (mut value, mut offset, old_fine) = start.get();
-            if fine != old_fine {
-                value = k.value.get(); offset = dx - dy;
-                start.set((value, offset, fine));
-            }
-            k.change(k.range.dragged(value, dx - offset, dy, fine));
+            let mut origin = start.get();
+            let value = k.range.update_drag(&mut origin, k.value.get(), dx - dy, fine);
+            start.set(origin);
+            if let Some(value) = value { k.change(value); }
         });
         knob.inner.dial.add_controller(drag.clone());
         let click = gtk::GestureClick::new();
@@ -264,6 +269,19 @@ mod tests {
         assert_eq!(r.dragged(0.0, -1000.0, 0.0, false), -12.0);
         assert_eq!(r.dragged(0.0, 0.0, 1000.0, false), -12.0);
     }
+    #[test]
+    fn changing_shift_rebases_without_applying_the_old_delta() {
+        let r = Range { min: 0.0, max: 100.0, log: false };
+        let mut start = (50.0, 0.0, false);
+        assert_eq!(r.update_drag(&mut start, 50.0, 40.0, false), Some(70.0));
+        assert_eq!(r.update_drag(&mut start, 70.0, 60.0, true), None);
+        assert_eq!(r.update_drag(&mut start, 70.0, 60.0, true), Some(70.0));
+        assert_eq!(r.update_drag(&mut start, 70.0, 80.0, true), Some(71.0));
+        assert_eq!(r.update_drag(&mut start, 71.0, 100.0, false), None);
+        assert_eq!(r.update_drag(&mut start, 71.0, 100.0, false), Some(71.0));
+        assert_eq!(r.update_drag(&mut start, 71.0, 80.0, false), Some(61.0));
+    }
+
     #[test]
     fn logarithmic_mapping_roundtrips_and_uses_geometric_midpoint() {
         let r = Range { min: 20.0, max: 20000.0, log: true };
