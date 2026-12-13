@@ -650,9 +650,10 @@ impl Mixer {
         with_pan: bool,
         with_link: bool,
     ) -> StripW {
-        let container = gtk::Box::builder().hexpand(false).build();
-        let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).width_request(92).hexpand(false).css_classes(["strip"]).build();
-        container.append(&root);
+        let container = gtk::Box::builder().hexpand(true).build();
+        let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).width_request(92).hexpand(true).css_classes(["strip"]).build();
+        // Only the strip is capped; inline Pre/FX panels keep their own widths.
+        container.append(&adw::Clamp::builder().maximum_size(150).tightening_threshold(150).hexpand(true).child(&root).build());
         let name = gtk::Label::builder().css_classes(["name"]).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(12).build();
         let sub = gtk::Label::builder().css_classes(["sub"]).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(13).build();
         self.renamable(q, &name);
@@ -798,11 +799,11 @@ impl Mixer {
     /// The master strip of Mix A or B. Main has none: its level isn't adjustable on the iD2, and
     /// the Monitor row already meters the Main outputs.
     fn master(self: &Rc<Self>, mix: usize, board: &gtk::Box, mix_meter: &dyn Fn(usize, usize) -> gtk::DrawingArea) {
-        let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).css_classes(["strip", "master"]).build();
+        let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).hexpand(true).css_classes(["strip", "master"]).build();
         root.append(&gtk::Label::builder().label(["Main", "Mix A", "Mix B"][mix]).css_classes(["name"]).build());
         root.append(&gtk::Label::builder().label("master").css_classes(["sub"]).build());
         // Match the input strips' tool, link, pan and M/S rows.
-        root.append(&gtk::Box::builder().height_request(100).build());
+        root.append(&gtk::Box::builder().height_request(96).build());
         let row = gtk::Box::builder().spacing(4).halign(gtk::Align::Center).vexpand(true).build();
         let f = fader(0.0);
         row.append(&f);
@@ -825,7 +826,7 @@ impl Mixer {
         });
         self.masters.borrow_mut().push((mix, f));
         root.append(&gtk::Box::builder().height_request(28).build());
-        board.append(&root);
+        board.append(&adw::Clamp::builder().maximum_size(150).tightening_threshold(150).hexpand(true).child(&root).build());
     }
 
     /// Only the selected mix occupies the Console's inputs row.
@@ -844,7 +845,7 @@ impl Mixer {
         for m in 0..=REVERB {
             let name = if m == REVERB { "Reverb sends" } else { MIX_NAMES[m] };
             let section = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
-            let board = gtk::Box::builder().css_classes(["board", ["board-main", "board-a", "board-b", "board-reverb"][m]]).build();
+            let board = gtk::Box::builder().hexpand(true).css_classes(["board", ["board-main", "board-a", "board-b", "board-reverb"][m]]).build();
             let n = if m == REVERB { REVERB_INPUTS / 2 } else { PAIRS };
             let pairs: Vec<PairW> = (0..n).map(|q| self.pair(m, q, &board, meter, extras)).collect();
             if m == REVERB {
@@ -856,7 +857,7 @@ impl Mixer {
                 all_pairs.push(pairs);
             }
             // Keep the overflow scrollbar exposed, with its own space below the strips.
-            let scroll = gtk::ScrolledWindow::builder().child(&board).overlay_scrolling(false).vscrollbar_policy(gtk::PolicyType::Never).hexpand(true).vexpand(true).height_request(288).propagate_natural_height(true).build();
+            let scroll = gtk::ScrolledWindow::builder().child(&board).overlay_scrolling(false).vscrollbar_policy(gtk::PolicyType::Never).hexpand(true).vexpand(true).height_request(288).propagate_natural_height(false).build();
             crate::strip_controls::horizontal_scroll(&board, &scroll);
             crate::strip_controls::horizontal_scroll(wheel_host, &scroll);
             section.append(&scroll);

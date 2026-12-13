@@ -136,7 +136,7 @@ impl LevelHistory {
         content.append(&header);
         content.append(&area);
         let card = adw::Clamp::builder().maximum_size(320).tightening_threshold(220)
-            .hexpand(true).valign(gtk::Align::End).child(&content).build();
+            .hexpand(true).vexpand(true).child(&content).build();
         Self { card, area, history, source }
     }
 

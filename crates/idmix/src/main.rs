@@ -787,18 +787,24 @@ fn combo(ui: &Rc<Ui>, g: &adw::PreferencesGroup, title: &str, ctl: Ctl, choices:
 }
 
 /// Stereo route: writes the left destination and left + 1 to the right one.
-fn route(ui: &Rc<Ui>, g: &adw::PreferencesGroup, title: &str, pair: u8) {
+fn route(ui: &Rc<Ui>, title: &str, pair: u8) -> gtk::Box {
     let choices = controls::route_choices(pair);
-    let row = combo_row(title, choices);
+    let row = gtk::Box::builder().spacing(8).build();
+    row.append(&gtk::Label::builder().label(title).xalign(0.0).hexpand(true).css_classes(["heading-l"]).build());
+    let model = gtk::StringList::new(&[]);
+    for &(label, _) in choices { model.append(label); }
+    let source = gtk::DropDown::builder().model(&model).css_classes(["output-source"]).build();
+    source.set_tooltip_text(Some(&format!("{title} source")));
     let u = ui.clone();
-    row.connect_selected_notify(move |r| {
-        if let Some(c) = choices.get(r.selected() as usize) {
+    source.connect_selected_notify(move |source| {
+        if let Some(c) = choices.get(source.selected() as usize) {
             u.send(Ctl::Route(2 * pair), Value::Int(c.1));
             u.send(Ctl::Route(2 * pair + 1), Value::Int(c.1 + 1));
         }
     });
-    g.add(&row);
-    ui.bind(Ctl::Route(2 * pair), Binding::Combo(row, choices));
+    row.append(&source);
+    ui.bind(Ctl::Route(2 * pair), Binding::DropDown(source, choices));
+    row
 }
 
 fn scale(ui: &Rc<Ui>, g: &adw::PreferencesGroup, title: &str, ctl: Ctl, min: f64, max: f64) {
@@ -916,10 +922,10 @@ fn key(ui: &Rc<Ui>, label: &str, ctl: Ctl) -> gtk::ToggleButton {
 /// A compact output fader with its meters, value and mute. `outputs` are the volume controls it
 /// drives together; `meters` the output meters shown beside it.
 fn output_fader(ui: &Rc<Ui>, title: &str, outputs: &'static [u8], meters: &[usize]) -> gtk::Box {
-    let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).width_request(96).build();
+    let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).width_request(96).vexpand(true).build();
     let heading = gtk::Box::builder().spacing(6).build();
-    heading.append(&gtk::Label::builder().label(title).xalign(0.0).hexpand(true).css_classes(["heading-l"]).build());
-    let value = gtk::Label::builder().xalign(0.0).css_classes(["value-l"]).build();
+    heading.append(&gtk::Label::builder().label(title).xalign(0.0).hexpand(true).css_classes(["small-label"]).build());
+    let value = gtk::Label::builder().xalign(0.0).css_classes(["output-value"]).build();
     heading.append(&value);
     col.append(&heading);
     let row = gtk::Box::builder().spacing(4).vexpand(true).build();
@@ -963,9 +969,9 @@ fn output_fader(ui: &Rc<Ui>, title: &str, outputs: &'static [u8], meters: &[usiz
 }
 
 fn monitor_row(ui: &Rc<Ui>, header: &gtk::Box) -> gtk::Box {
-    let top = gtk::Box::new(gtk::Orientation::Horizontal, 24);
+    let top = gtk::Box::new(gtk::Orientation::Horizontal, 16);
 
-    // A console-style fader with a dB scale, beside the level as one big number and the keys.
+    // Keep the number and frequent keys together; the fader and history absorb extra height.
     let left = gtk::Box::new(gtk::Orientation::Horizontal, 16);
     left.set_hexpand(true);
     let fader = slider(0.0, 100.0, 0.5);
@@ -976,7 +982,7 @@ fn monitor_row(ui: &Rc<Ui>, header: &gtk::Box) -> gtk::Box {
     fader.set_vexpand(true);
     taper::marks(&fader, 0.0);
     wheel::attach(&fader, wheel::Kind::Volume, controls::FLOOR_DB, 0.0, fader_db, fader_pos);
-    let info = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    let info = gtk::Box::new(gtk::Orientation::Vertical, 4);
     info.set_hexpand(true);
     let title = gtk::Label::builder().label("Monitor level").xalign(0.0).css_classes(["heading-l"]).build();
     let number = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -1042,11 +1048,9 @@ fn monitor_row(ui: &Rc<Ui>, header: &gtk::Box) -> gtk::Box {
 fn outputs_row(ui: &Rc<Ui>) -> gtk::Box {
     let cols = gtk::Box::builder().spacing(16).build();
     for (pair, title) in ["Main", "ALT", "Phones", "Loopback"].iter().enumerate() {
-        let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).hexpand(true).css_classes(["console-output"]).build();
-        let g = adw::PreferencesGroup::new();
-        route(ui, &g, title, pair as u8);
-        col.append(&g);
-        let faders = gtk::Box::builder().spacing(12).homogeneous(true).build();
+        let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).hexpand(true).vexpand(true).css_classes(["console-output"]).build();
+        col.append(&route(ui, title, pair as u8));
+        let faders = gtk::Box::builder().spacing(12).homogeneous(true).vexpand(true).build();
         match pair {
             0 => {
                 faders.append(&output_fader(ui, "Left", &[0], &[0]));
@@ -1280,7 +1284,7 @@ fn inputs_row(ui: &Rc<Ui>, wheel_host: &gtk::Box, header: &gtk::Box) -> gtk::Box
         &|a, b| meter_widget(ui, MeterGroup::Mixes, a, b, gtk::Orientation::Vertical),
         &|inputs, container| {
             let mic = inputs[0] < controls::MIC_INPUTS as usize;
-            let controls = gtk::Box::builder().orientation(if mic { gtk::Orientation::Vertical } else { gtk::Orientation::Horizontal }).spacing(2).height_request(24).halign(gtk::Align::Center).build();
+            let controls = gtk::Box::builder().orientation(if mic { gtk::Orientation::Vertical } else { gtk::Orientation::Horizontal }).spacing(2).height_request(20).halign(gtk::Align::Center).build();
             for &i in inputs.iter().filter(|&&i| i < controls::INPUTS as usize && (mic || inputs.len() == 1 || i.is_multiple_of(2))) {
                 let buttons = gtk::Box::builder().spacing(2).halign(gtk::Align::Center).build();
                 if i < controls::MIC_INPUTS as usize {
@@ -1327,6 +1331,7 @@ fn inputs_row(ui: &Rc<Ui>, wheel_host: &gtk::Box, header: &gtk::Box) -> gtk::Box
 
 fn console_page(ui: &Rc<Ui>) -> gtk::Stack {
     let detail = gtk::Stack::builder().hhomogeneous(false).vhomogeneous(false).build();
+    // Row minima plus headings stay below 760 px, leaving room for the band and banner at 900 px.
     let board = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(0).vexpand(true)
         .margin_start(12).margin_end(12).build();
     let mut rows = Vec::new();
@@ -1584,7 +1589,7 @@ fn build(app: &adw::Application) {
         .application(app)
         .title("idmix")
         .default_width(1400)
-        .default_height(900)
+        .default_height(940)
         .content(&view)
         .build();
     // Added, not set: setting css-classes would drop GTK's own window classes (background).
