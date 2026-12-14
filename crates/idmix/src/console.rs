@@ -21,7 +21,7 @@ fn phantom(ui: &Rc<Ui>, a: u8) -> gtk::Button {
     let on = Rc::new(Cell::new(false));
     // Fill fraction 0..=1 while holding.
     let fill = Rc::new(Cell::new(0.0f64));
-    let area = gtk::DrawingArea::builder().content_width(80).content_height(34).build();
+    let area = gtk::DrawingArea::builder().content_width(80).content_height(28).build();
     let (o, f) = (on.clone(), fill.clone());
     area.set_draw_func(move |_, cr, w, h| {
         let (w, h) = (f64::from(w), f64::from(h));
@@ -441,10 +441,10 @@ fn outputs_row(ui: &Rc<Ui>) -> gtk::Box {
 
 /// Compact preamp controls; the surrounding viewport keeps their minimum out of row sizing.
 fn channel_panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
-    let panel = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(0)
-        .width_request(180).hexpand(false).vexpand(true).css_classes(["channel", "strip"]).build();
+    let panel = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6)
+        .width_request(180).hexpand(false).valign(gtk::Align::Start).css_classes(["channel", "strip"]).build();
     let group = |caption: &str| {
-        let group = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).build();
+        let group = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(1).build();
         group.append(&gtk::Label::builder().label(caption).xalign(0.0).css_classes(["small-label"]).build());
         group
     };
@@ -452,7 +452,7 @@ fn channel_panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
     let row = gtk::Box::builder().spacing(6).build();
     let gain_meter = gtk::Box::builder().spacing(4).halign(gtk::Align::Center).build();
     let gain = knob::Knob::new("Gain", 0.0, 75.0, 0.0, false, |v| format!("{v:.0} dB"))
-        .wheel_kind(wheel::Kind::Gain);
+        .small().wheel_kind(wheel::Kind::Gain);
     let u = ui.clone();
     gain.connect_changed(move |v| u.send(Ctl::Gain(a), Value::Real(v.round())));
     gain.root.set_valign(gtk::Align::Center);
@@ -462,22 +462,15 @@ fn channel_panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
     meter.set_content_height(60);
     gain_meter.append(&meter);
     row.append(&gain_meter);
-    let trim = knob::Knob::new("Trim", 0.0, 15.0, 0.0, false, |v| format!("{v:.0} dB"));
+    let trim = knob::Knob::new("Trim", 0.0, 15.0, 0.0, false, |v| format!("{v:.0} dB")).small();
     trim.root.set_valign(gtk::Align::Center);
-    trim.root.set_tooltip_text(Some("Adds 0–15 dB of digital gain after the preamp; it reduces headroom and can clip. Hiding Trim does not reset its value."));
-    trim.root.set_visible(false);
-    let show_trim = gtk::CheckButton::with_label("Show trim");
-    show_trim.set_tooltip_text(Some("Gain raises the analogue signal before conversion. Trim adds digital gain afterwards, so it cannot recover a clipped recording. Headroom is the space left before clipping: extra gain or trim uses it up. Hiding Trim keeps its current value."));
-    let trim_root = trim.root.clone();
-    show_trim.connect_toggled(move |button| trim_root.set_visible(button.is_active()));
-    input.append(&show_trim);
+    row.set_tooltip_text(Some("Gain raises the analogue signal before conversion. Trim adds 0–15 dB of digital gain afterwards, so it cannot recover a clipped recording. Headroom is the space left before clipping: extra gain or trim uses it up."));
     let u = ui.clone();
     trim.connect_changed(move |v| u.send(Ctl::Trim(a), Value::Real(v.round())));
     row.append(&trim.root);
     ui.bind(Ctl::Trim(a), Binding::Knob(trim));
     input.append(&row);
     panel.append(&input);
-    panel.append(&gtk::Box::builder().vexpand(true).build());
 
     let switches = group("Switches");
     let keys = gtk::Box::builder().spacing(4).build();
@@ -492,7 +485,6 @@ fn channel_panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
     keys.append(&mute);
     switches.append(&keys);
     panel.append(&switches);
-    panel.append(&gtk::Box::builder().vexpand(true).build());
     let character_group = group("Character");
     let filter_group = group("Filter");
     let character = gtk::Box::builder().spacing(4).homogeneous(true).build();
@@ -525,9 +517,7 @@ fn channel_panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
     }
     character_group.append(&character);
     panel.append(&character_group);
-    panel.append(&gtk::Box::builder().vexpand(true).build());
     panel.append(&filter_group);
-    panel.append(&gtk::Box::builder().vexpand(true).build());
     let seg = gtk::Box::builder().tooltip_text("ORBIT preamp impedance").css_classes(["linked", "segment"]).build();
     let mut first: Option<gtk::ToggleButton> = None;
     let mut items = Vec::new();
@@ -554,7 +544,7 @@ fn channel_panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
 
 fn processing(ui: &Rc<Ui>, a: u8) -> gtk::Box {
     let panel = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6)
-        .width_request(1000).hexpand(false).vexpand(true).css_classes(["fx-panel", "strip"]).build();
+        .width_request(924).hexpand(false).valign(gtk::Align::Start).css_classes(["fx-panel", "strip"]).build();
     let header = gtk::Box::builder().spacing(10).build();
     let name = if a >= controls::MIC_INPUTS && ui.mixer.linked(usize::from(a / 2)) {
         format!("Dig {} & {} · Processing", a - controls::MIC_INPUTS + 1, a - controls::MIC_INPUTS + 2)
@@ -606,7 +596,7 @@ fn inputs_row(ui: &Rc<Ui>, wheel_host: &gtk::Box, header: &gtk::Box) -> gtk::Box
                 if i < controls::MIC_INPUTS as usize {
                     let b = gtk::ToggleButton::builder().label(format!("Pre {}", i + 1)).css_classes(["strip-tool"]).build();
                     let panel = channel_panel(ui, i as u8);
-                    let viewport = gtk::ScrolledWindow::builder().child(&panel).width_request(180)
+                    let viewport = gtk::ScrolledWindow::builder().child(&panel).width_request(180).min_content_height(340)
                         .hscrollbar_policy(gtk::PolicyType::Never).vscrollbar_policy(gtk::PolicyType::Automatic)
                         .propagate_natural_height(false).vexpand(true).build();
                     viewport.set_visible(false);
@@ -620,7 +610,7 @@ fn inputs_row(ui: &Rc<Ui>, wheel_host: &gtk::Box, header: &gtk::Box) -> gtk::Box
                 let stereo = !mic && inputs.len() == 2;
                 let label = if mic || stereo { "FX" } else if i.is_multiple_of(2) { "FX L" } else { "FX R" };
                 let b = gtk::ToggleButton::builder().label(label).css_classes(["strip-tool"]).build();
-                let slot = gtk::ScrolledWindow::builder().width_request(1000).hexpand(false).vexpand(true)
+                let slot = gtk::ScrolledWindow::builder().width_request(924).min_content_height(340).hexpand(false).vexpand(true)
                     .hscrollbar_policy(gtk::PolicyType::Never).vscrollbar_policy(gtk::PolicyType::Automatic)
                     .propagate_natural_height(false).build();
                 slot.set_visible(false);
@@ -647,7 +637,7 @@ fn inputs_row(ui: &Rc<Ui>, wheel_host: &gtk::Box, header: &gtk::Box) -> gtk::Box
 
 pub(crate) fn console_page(ui: &Rc<Ui>) -> gtk::Stack {
     let detail = gtk::Stack::builder().hhomogeneous(false).vhomogeneous(false).build();
-    // Row minima plus headings stay below 760 px, leaving room for the band and banner at 900 px.
+    // Open processing panels reserve their controls' height; the page scrolls on shorter windows.
     let board = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(0).vexpand(true)
         .margin_start(12).margin_end(12).margin_bottom(16).build();
     let mut rows = Vec::new();

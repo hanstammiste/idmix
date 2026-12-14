@@ -40,7 +40,7 @@
 9. **Packaging**: README screenshots, AUR package, then Flathub. (Published: github.com/hanstammiste/idmix; the full dev history stays on the local branch `history-private`.)
 
 ## Next session
-- Parity quick win 6 is complete: Pre's Show trim toggle explains Gain, Trim and headroom. Send faders, pan and knobs reset with Alt+double-click on release; Alt-drag changes nothing and desktop bindings take priority. Output/monitor faders have no reset because they have no established safe default.
+- Parity quick win 6 is complete: Trim is always shown in Pre and a tooltip explains Gain, Trim and headroom. Pan and knobs reset with Alt+double-click on release; Alt-drag changes nothing and desktop bindings take priority. All faders (sends, masters, outputs, monitor) have no reset because they have no established safe default.
 - SmartGain's initial hardware SMART arming state still needs a safe readback mapping; named selection, bulk selection and result counts are implemented.
 - Parity with the vendor app is tracked in `docs/PARITY.md` (feature table, quick wins, what needs device writes).
 - Console page is the Mixer too: the input row follows the selected mix (Main / A / B / Reverb
@@ -48,7 +48,7 @@
   feedback.  Rows grow with the window; the fader taper is console-like (0 dB at 80 % of the travel).
   Pointer gestures (drag, click-to-jump setting, reverb knob, pan bar) were never exercised by a
   human or tool; check them on the real window first. Loopback has routing only (no fader/mute).
-- Inputs row: fixed-width strips, horizontal scroll; Pre N and FX open as inline panels (FX ~1000 px
+- Inputs row: fixed-width strips, horizontal scroll; Pre N and FX open as inline panels (FX ~924 px
   wide, one panel for a stereo-linked Dig pair, copy L→R on link). Device page: wheel on faders
   (always / hold a key, Large-Medium-Fine steps on an exact dB grid). Not yet tried with a real mouse.
 - HPF cutoff is adjustable (20-250 Hz, per mic input, popover next to the HPF chip); stored in

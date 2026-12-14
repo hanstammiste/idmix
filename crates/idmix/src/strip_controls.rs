@@ -69,7 +69,7 @@ pub fn pan() -> gtk::Scale {
     });
     scale.add_controller(drag.clone());
     let weak = scale.downgrade();
-    let click = crate::widgets::reset_click(false, move || {
+    let click = crate::widgets::reset_click(move || {
         if let Some(s) = weak.upgrade() { s.set_value(0.0); }
     });
     scale.add_controller(click.clone());

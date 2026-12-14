@@ -93,8 +93,8 @@ pub(crate) fn settings_page(ui: &Rc<Ui>) -> adw::PreferencesPage {
     meter_settings(ui, &p);
     let g = group(&p, "Faders and knobs");
     g.add(&adw::ActionRow::builder()
-        .title("Reset a send, pan or knob")
-        .subtitle("Alt+double-click and release without dragging: sends return to 0 dB, pan to centre, knobs to their default. Alt-drag changes nothing. If your desktop reserves Alt+mouse, it takes priority. Output and monitor faders have no reset.")
+        .title("Reset pan or a knob")
+        .subtitle("Double-click or Alt+double-click and release without dragging: pan returns to centre, knobs to their default. Alt-drag changes nothing. If your desktop reserves Alt+mouse, it takes priority. All faders, including sends and mix masters, have no reset.")
         .build());
     let jump = adw::SwitchRow::builder()
         .title("Click on a fader or pan jumps to that value")

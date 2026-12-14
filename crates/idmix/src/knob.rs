@@ -127,7 +127,7 @@ impl Knob {
         });
         knob.inner.dial.add_controller(drag.clone());
         let weak = Rc::downgrade(&knob.inner);
-        let click = crate::widgets::reset_click(false, move || {
+        let click = crate::widgets::reset_click(move || {
             if let Some(k) = weak.upgrade() { k.change(k.default); }
         });
         knob.inner.dial.add_controller(click.clone());

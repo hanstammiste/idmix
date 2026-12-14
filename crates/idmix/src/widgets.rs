@@ -138,40 +138,22 @@ pub(crate) fn slider(min: f64, max: f64, step: f64) -> gtk::Scale {
 }
 
 /// A completed double-click only: GTK still emits `released` after movement stops a click.
-pub(crate) fn reset_click(alt_only: bool, reset: impl Fn() + 'static) -> gtk::GestureClick {
+pub(crate) fn reset_click(reset: impl Fn() + 'static) -> gtk::GestureClick {
     let click = gtk::GestureClick::new();
     click.set_propagation_phase(gtk::PropagationPhase::Capture);
     let armed = Rc::new(Cell::new(false));
     let state = armed.clone();
-    click.connect_pressed(move |g, count, _, _| {
-        state.set(count == 2 && (!alt_only || g.current_event_state().contains(gtk::gdk::ModifierType::ALT_MASK)));
+    click.connect_pressed(move |_, count, _, _| {
+        state.set(count == 2);
     });
     let state = armed.clone();
     click.connect_stopped(move |_| state.set(false));
-    click.connect_released(move |g, count, _, _| {
-        if armed.replace(false) && count == 2
-            && (!alt_only || g.current_event_state().contains(gtk::gdk::ModifierType::ALT_MASK)) {
-                reset();
-            }
+    click.connect_released(move |_, count, _, _| {
+        if armed.replace(false) && count == 2 {
+            reset();
+        }
     });
     click
-}
-
-/// Reset on the second release, never on a press that could start a desktop window drag.
-pub(crate) fn fader_reset(scale: &gtk::Scale, default: f64) {
-    let weak = scale.downgrade();
-    let click = reset_click(true, move || {
-        if let Some(s) = weak.upgrade() { s.set_value(default); }
-    });
-    scale.add_controller(click.clone());
-    let controllers = scale.observe_controllers();
-    for i in 0..controllers.n_items() {
-        // Pair only with our capture-phase drag, not GtkRange's native bubble-phase drag.
-        if let Some(drag) = controllers.item(i).and_downcast::<gtk::GestureDrag>()
-            && drag.propagation_phase() == gtk::PropagationPhase::Capture {
-                click.group_with(&drag);
-            }
-    }
 }
 
 pub(crate) fn meter_widget(ui: &Ui, which: MeterGroup, first: usize, last: usize, o: gtk::Orientation) -> gtk::DrawingArea {

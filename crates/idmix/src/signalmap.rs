@@ -26,44 +26,57 @@ const X_LEVEL: f64 = 690.0;
 const X_DEST: f64 = 840.0;
 const WIDTH: f64 = 1040.0;
 
-/// Project the same routing geometry into either flow direction; labels stay in page space.
+/// Each orientation has a fixed design canvas; only the final fit changes with the window.
 struct Layout {
     vertical: bool,
-    height: f64,
-    sx: f64,
-    sy: f64,
+    width: f64,
+    scale: f64,
+    dx: f64,
+    dy: f64,
 }
 
 impl Layout {
     fn new(width: f64, height: f64, rows: usize) -> Self {
-        let vertical = width < 1050.0 || height > width;
-        let diagram_height = TOP + rows as f64 * ROW + 30.0;
-        let (w, h) = if vertical { (diagram_height, WIDTH) } else { (WIDTH, diagram_height) };
-        Self { vertical, height: diagram_height, sx: width / w, sy: height / h }
+        let landscape_height = TOP + rows as f64 * ROW + 30.0;
+        let portrait_width = rows as f64 * 56.0 + 180.0;
+        let fit = |w: f64, h: f64| ((width - 24.0).max(1.0) / w).min((height - 24.0).max(1.0) / h);
+        let landscape = fit(WIDTH, landscape_height);
+        let portrait = fit(portrait_width, 850.0);
+        let vertical = portrait > landscape;
+        let (w, h, scale) = if vertical { (portrait_width, 850.0, portrait) } else { (WIDTH, landscape_height, landscape) };
+        Self { vertical, width: w, scale, dx: (width - w * scale) / 2.0, dy: (height - h * scale) / 2.0 }
     }
 
     fn point(&self, x: f64, y: f64) -> (f64, f64) {
-        if self.vertical { ((self.height - y) * self.sx, x * self.sy) } else { (x * self.sx, y * self.sy) }
+        if !self.vertical { return (x, y); }
+        // Fixed portrait stations: sources, send buses, mixes, level, destinations.
+        let stages = [(0.0, 0.0), (X_SRC, 140.0), (X_TRUNK, 210.0),
+            (X_TRUNK + 3.0 * TRUNK_GAP, 342.0), (X_MIX, 440.0),
+            (X_LEVEL, 580.0), (X_DEST, 720.0), (WIDTH, 850.0)];
+        let pair = stages.windows(2).find(|p| x <= p[1].0).unwrap_or(&stages[stages.len() - 2..]);
+        let flow = pair[0].1 + (x - pair[0].0) / (pair[1].0 - pair[0].0) * (pair[1].1 - pair[0].1);
+        (self.width - 60.0 - (y - 64.0) * 1.4, flow)
     }
 
-    fn font_scale(&self) -> f64 { self.sx.min(self.sy).clamp(0.85, 1.5) }
+    #[cfg(test)]
+    fn project(&self, x: f64, y: f64) -> (f64, f64) {
+        let (x, y) = self.point(x, y);
+        (self.dx + x * self.scale, self.dy + y * self.scale)
+    }
 
     fn hit(&self, hit: &mut Hit) {
-        if self.vertical && matches!(hit.target, Target::Mix(_, None)) {
+        let (x, y, w, h) = if self.vertical && matches!(hit.target, Target::Mix(_, None)) {
             let (x, y) = self.point(hit.x, hit.y + 17.0);
-            let scale = self.font_scale();
-            hit.w *= scale;
-            hit.h *= scale;
-            hit.x = x - hit.w / 2.0;
-            hit.y = y - 20.0 * scale;
-            return;
-        }
-        let (x1, y1) = self.point(hit.x, hit.y);
-        let (x2, y2) = self.point(hit.x + hit.w, hit.y + hit.h);
-        hit.x = x1.min(x2);
-        hit.y = y1.min(y2);
-        hit.w = (x2 - x1).abs();
-        hit.h = (y2 - y1).abs();
+            (x - hit.w / 2.0, y - 20.0, hit.w, hit.h)
+        } else {
+            let (x1, y1) = self.point(hit.x, hit.y);
+            let (x2, y2) = self.point(hit.x + hit.w, hit.y + hit.h);
+            (x1.min(x2), y1.min(y2), (x2 - x1).abs(), (y2 - y1).abs())
+        };
+        hit.x = self.dx + x * self.scale;
+        hit.y = self.dy + y * self.scale;
+        hit.w = w * self.scale;
+        hit.h = h * self.scale;
     }
 }
 
@@ -236,11 +249,10 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
     let routing = ui.mixer.routing();
     let layout = Layout::new(f64::from(a.width()), f64::from(a.height()), routing.len());
     let _ = cr.save();
-    cr.scale(layout.sx, layout.sy);
-    if layout.vertical {
-        cr.translate(layout.height, 0.0);
-        cr.rotate(TAU / 4.0);
-    }
+    cr.translate(layout.dx, layout.dy);
+    cr.scale(layout.scale, layout.scale);
+    let move_to = |x, y| { let (x, y) = layout.point(x, y); cr.move_to(x, y); };
+    let line_to = |x, y| { let (x, y) = layout.point(x, y); cr.line_to(x, y); };
     let fg = a.color();
     let (fr, fgg, fb) = (f64::from(fg.red()), f64::from(fg.green()), f64::from(fg.blue()));
     let ink = |cr: &gtk::cairo::Context, alpha: f64| cr.set_source_rgba(fr, fgg, fb, alpha);
@@ -251,18 +263,16 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
     cr.select_font_face("Onest", gtk::cairo::FontSlant::Normal, gtk::cairo::FontWeight::Bold);
     let text = |cr: &gtk::cairo::Context, x: f64, y: f64, s: &str, size: f64| {
         let _ = cr.save();
-        cr.identity_matrix();
         let (x, y) = layout.point(x, y);
-        cr.set_font_size(size * layout.font_scale());
+        cr.set_font_size(size);
         let x = if layout.vertical { x - cr.text_extents(s).map_or(0.0, |e| e.width()) / 2.0 } else { x };
         cr.move_to(x, y);
         let _ = cr.show_text(s);
         let _ = cr.restore();
     };
     let circle = |x: f64, y: f64, radius: f64| {
-        let (x, y) = cr.user_to_device(x, y);
-        cr.identity_matrix();
-        cr.arc(x, y, radius * layout.font_scale(), 0.0, TAU);
+        let (x, y) = layout.point(x, y);
+        cr.arc(x, y, radius, 0.0, TAU);
     };
     let values = ui.values.borrow();
     let get = |c: Ctl| values.get(&c).copied();
@@ -270,24 +280,26 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
     let y_src = |q: usize| TOP + 24.0 + q as f64 * ROW;
     let x_trunk = |m: usize| X_TRUNK + m as f64 * TRUNK_GAP;
     // Mix stations sit between source rows, spread down the middle.
-    let y_mix = |m: usize| TOP + 24.0 + (0.5 + m as f64 * 2.0) * ROW;
+    let y_mix = |m: usize| TOP + 24.0 + (0.5 + m as f64 * if layout.vertical { 2.7 } else { 2.0 }) * ROW;
+    // Direct computer routes bypass the mix capsules in the portrait's left gutter.
+    let y_bypass = 64.0 + (layout.width - 125.0) / 1.4;
 
     // Column heads.
     ink(cr, 0.55);
     for (x, s) in [(28.0, "Sources"), (X_TRUNK - 10.0, "Sends"), (X_MIX - 10.0, "Mixes"), (X_LEVEL - 20.0, "Level"), (X_DEST - 10.0, "Destinations")] {
-        text(cr, x, if layout.vertical { layout.height - 30.0 } else { TOP - 8.0 }, s, 12.0);
+        text(cr, x, if layout.vertical { 64.0 + (layout.width - 82.0) / 1.4 } else { TOP - 8.0 }, s, 12.0);
     }
 
     // The grid: every source row across every mix trunk, faint.
     cr.set_line_width(1.5);
     ink(cr, 0.12);
     for q in 0..routing.len() {
-        cr.move_to(X_SRC, y_src(q));
-        cr.line_to(x_trunk(3) + 10.0, y_src(q));
+        move_to(X_SRC, y_src(q));
+        line_to(x_trunk(3) + 10.0, y_src(q));
     }
     for m in 0..4 {
-        cr.move_to(x_trunk(m), y_src(0) - 10.0);
-        cr.line_to(x_trunk(m), y_src(routing.len() - 1) + 10.0);
+        move_to(x_trunk(m), y_src(0) - 10.0);
+        line_to(x_trunk(m), y_src(routing.len() - 1) + 10.0);
     }
     let _ = cr.stroke();
 
@@ -304,14 +316,14 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
         cr.set_line_width(7.0);
         mixc(cr, m, 1.0);
         for &q in &live {
-            cr.move_to(X_SRC, y_src(q));
-            cr.line_to(x_trunk(m), y_src(q));
+            move_to(X_SRC, y_src(q));
+            line_to(x_trunk(m), y_src(q));
         }
         let (lo, hi) = live.iter().fold((y_mix(m), y_mix(m)), |(lo, hi), &q| (lo.min(y_src(q)), hi.max(y_src(q))));
-        cr.move_to(x_trunk(m), lo);
-        cr.line_to(x_trunk(m), hi);
-        cr.move_to(x_trunk(m), y_mix(m));
-        cr.line_to(X_MIX, y_mix(m));
+        move_to(x_trunk(m), lo);
+        line_to(x_trunk(m), hi);
+        move_to(x_trunk(m), y_mix(m));
+        line_to(X_MIX, y_mix(m));
         let _ = cr.stroke();
     }
 
@@ -336,7 +348,7 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
                     cr.set_line_width(3.0);
                     let _ = cr.stroke();
                     ink(cr, 0.8);
-                    text(cr, x + 10.0, y - 8.0, &format!("{db:.0}"), 10.0);
+                    text(cr, x - if layout.vertical { 10.0 } else { -10.0 }, y - 8.0, &format!("{db:.0}"), 10.0);
                 }
                 None => {
                     circle(x, y, 4.0);
@@ -353,12 +365,13 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
     for (q, (name, sends)) in routing.iter().enumerate() {
         let live = sends.iter().any(Option::is_some);
         let y = y_src(q);
-        station(cr, X_SRC, y, if live { 9.0 } else { 6.0 }, live, &ink, layout.font_scale());
+        let (sx, sy) = layout.point(X_SRC, y);
+        station(cr, sx, sy, if live { 9.0 } else { 6.0 }, live, &ink);
         ink(cr, if live { 1.0 } else { 0.45 });
         if layout.vertical {
-            // Short stacked names fit the source columns without rotating their lettering.
-            for (line, word) in name.split_inclusive(" &").enumerate() {
-                text(cr, 120.0 + line as f64 * 18.0, y, word, 12.0);
+            // Pair numbers stack below the name, leaving the send columns clear.
+            for (line, word) in name.split_whitespace().filter(|word| *word != "&").enumerate() {
+                text(cr, 100.0 + line as f64 * 20.0, y, word, 10.5);
             }
         } else {
             text(cr, 28.0, y + 4.0, name, 13.0);
@@ -368,17 +381,17 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
     }
 
     // Mix stations.
+    let mut mix_widths = [0.0; 4];
     for m in 0..4 {
         let (x, y) = (X_MIX, y_mix(m));
         let label = if m == 3 { "Comfort Reverb" } else { MIX_NAMES[m] };
         cr.set_font_size(13.0);
         let w = cr.text_extents(label).map_or(80.0, |e| e.width()) + 26.0;
+        mix_widths[m] = w;
         let _ = cr.save();
         if layout.vertical {
-            cr.identity_matrix();
             let (px, py) = layout.point(x, y);
-            let scale = layout.font_scale();
-            rounded(cr, px - w * scale / 2.0, py - 20.0 * scale, w * scale, 30.0 * scale);
+            rounded(cr, px - w / 2.0, py - 20.0, w, 30.0);
         } else {
             rounded(cr, x, y - 15.0, w, 30.0);
         }
@@ -412,7 +425,7 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
     let mon_from = |cr: &gtk::cairo::Context| match mon_mix {
         Some(m) => {
             mixc(cr, m, 1.0);
-            (if layout.vertical { X_MIX } else { X_MIX + 110.0 }, y_mix(m))
+            (if layout.vertical { X_MIX + 18.0 } else { X_MIX + mix_widths[m] }, y_mix(m))
         }
         None => {
             ink(cr, 1.0);
@@ -429,7 +442,7 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
         ("Phones", "headphones", Ctl::Route(4)),
         ("Loopback", "to the computer", Ctl::Route(6)),
     ];
-    let y_dest = |i: usize| y_mon + i as f64 * 2.0 * ROW;
+    let y_dest = |i: usize| y_mix(i);
     let mut monitor_used = false;
     for (i, (name, sub, ctl)) in dests.iter().enumerate() {
         let code = get(*ctl).map_or(0, |v| v.as_int());
@@ -440,8 +453,8 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
                 monitor_used = true;
                 ((X_LEVEL, y_mon), monitor_live)
             }
-            30 => ((if layout.vertical { X_MIX } else { X_MIX + 70.0 }, y_mix(1)), mix_live[1]),
-            32 => ((if layout.vertical { X_MIX } else { X_MIX + 70.0 }, y_mix(2)), mix_live[2]),
+            30 => ((if layout.vertical { X_MIX + 18.0 } else { X_MIX + mix_widths[1] }, y_mix(1)), mix_live[1]),
+            32 => ((if layout.vertical { X_MIX + 18.0 } else { X_MIX + mix_widths[2] }, y_mix(2)), mix_live[2]),
             12 | 14 | 16 => ((X_SRC, y_src(computer_row + ((code - 12) / 2) as usize)), true),
             _ => ((X_MIX, y), false),
         };
@@ -457,16 +470,29 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
         cr.set_line_width(if live { 7.0 } else { 3.0 });
         colour(cr, if live { 1.0 } else { 0.25 });
         let mid = (from.0 + X_DEST) / 2.0;
-        cr.move_to(from.0, from.1);
-        if (from.1 - y).abs() < 1.0 {
-            cr.line_to(X_DEST, y);
+        move_to(from.0, from.1);
+        if layout.vertical && from.0 == X_SRC {
+            let lane = X_LEVEL + 36.0 + i as f64 * 18.0;
+            line_to(430.0, from.1);
+            line_to(430.0, y_bypass);
+            line_to(lane, y_bypass);
+            line_to(lane, y);
+            line_to(X_DEST, y);
+        } else if (from.1 - y).abs() < 1.0 {
+            line_to(X_DEST, y);
+        } else if layout.vertical {
+            let lane = X_LEVEL + 36.0 + i as f64 * 18.0;
+            line_to(lane, from.1);
+            line_to(lane, y);
+            line_to(X_DEST, y);
         } else {
-            cr.line_to(mid - 20.0, from.1);
-            cr.line_to(mid + 20.0, y);
-            cr.line_to(X_DEST, y);
+            line_to(mid - 20.0, from.1);
+            line_to(mid + 20.0, y);
+            line_to(X_DEST, y);
         }
         let _ = cr.stroke();
-        station(cr, X_DEST, y, if live { 9.0 } else { 6.0 }, live, &ink, layout.font_scale());
+        let (dx, dy) = layout.point(X_DEST, y);
+        station(cr, dx, dy, if live { 9.0 } else { 6.0 }, live, &ink);
         ink(cr, if live { 1.0 } else { 0.45 });
         text(cr, if layout.vertical { X_DEST + 42.0 } else { X_DEST + 18.0 }, if layout.vertical { y } else { y + 1.0 }, name, 13.0);
         ink(cr, 0.55);
@@ -474,8 +500,8 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
         // The headphones have their own level; show it on their line.
         if let (2, Some(v)) = (i, get(Ctl::OutVolume(4))) {
             ink(cr, 0.8);
-            text(cr, if layout.vertical { X_DEST - 30.0 } else { X_DEST - 70.0 },
-                if layout.vertical { y + 25.0 } else { y - 10.0 },
+            text(cr, if layout.vertical { X_DEST - 30.0 } else { X_DEST - 48.0 },
+                if layout.vertical { y - 25.0 } else { y - 18.0 },
                 &format!("{:.0} dB", v.as_f64()).replace('-', "\u{2212}"), 11.0);
         }
         hits.push(Hit { x: X_DEST - 16.0, y: y - 16.0, w: 190.0, h: 36.0,
@@ -489,10 +515,17 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
         if !monitor_live {
             cr.set_source_rgba(fr, fgg, fb, 0.25);
         }
-        cr.move_to(fx, fy);
-        cr.line_to(fx.max(X_MIX + 110.0), fy);
-        cr.line_to(X_LEVEL - 40.0, y_mon);
-        cr.line_to(X_LEVEL, y_mon);
+        move_to(fx, fy);
+        if layout.vertical && mon_mix.is_none() {
+            line_to(430.0, fy);
+            line_to(430.0, y_bypass);
+            line_to(X_LEVEL - 40.0, y_bypass);
+        } else {
+            line_to(fx.max(X_MIX + 110.0), fy);
+            if layout.vertical { line_to(fx.max(X_MIX + 110.0), y_mon); }
+        }
+        line_to(X_LEVEL - 40.0, y_mon);
+        line_to(X_LEVEL, y_mon);
         let _ = cr.stroke();
     }
     let _ = cr.save();
@@ -504,10 +537,10 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
     ink(cr, 1.0);
     let muted = get(Ctl::MonitorMute).is_some_and(|v| v.as_bool());
     let dimmed = get(Ctl::Dim).is_some_and(|v| v.as_bool());
-    text(cr, X_LEVEL - 30.0, y_mon - 22.0, &monitor_db.map_or("Monitor".into(), |d| format!("{d:.0} dB").replace('-', "\u{2212}")), 13.0);
+    text(cr, X_LEVEL - 30.0, y_mon - if layout.vertical { 35.0 } else { 22.0 }, &monitor_db.map_or("Monitor".into(), |d| format!("{d:.0} dB").replace('-', "\u{2212}")), 13.0);
     ink(cr, 0.55);
     let state = if muted { "monitor · muted" } else if dimmed { "monitor · dimmed" } else { "monitor" };
-    text(cr, X_LEVEL - 30.0, y_mon + 30.0, state, 11.0);
+    text(cr, if layout.vertical { X_LEVEL + 20.0 } else { X_LEVEL - 30.0 }, y_mon + if layout.vertical { -35.0 } else { 30.0 }, state, 11.0);
     hits.push(Hit { x: X_LEVEL - 34.0, y: y_mon - 34.0, w: 100.0, h: 74.0,
         target: Target::Monitor, tooltip: "Open Console monitor controls".into() });
 
@@ -523,14 +556,11 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
     }
 }
 
-fn station(cr: &gtk::cairo::Context, x: f64, y: f64, r: f64, live: bool, ink: &dyn Fn(&gtk::cairo::Context, f64), scale: f64) {
-    let (x, y) = cr.user_to_device(x, y);
+fn station(cr: &gtk::cairo::Context, x: f64, y: f64, r: f64, live: bool, ink: &dyn Fn(&gtk::cairo::Context, f64)) {
     let _ = cr.save();
-    cr.identity_matrix();
     cr.new_sub_path();
-    cr.arc(x, y, r * scale, 0.0, TAU);
-    // Keep stations round while the tracks stretch to fill the page.
-    cr.set_line_width(if live { 5.0 } else { 2.5 } * scale);
+    cr.arc(x, y, r, 0.0, TAU);
+    cr.set_line_width(if live { 5.0 } else { 2.5 });
     ink(cr, if live { 1.0 } else { 0.3 });
     let _ = cr.stroke();
     let _ = cr.restore();
@@ -549,6 +579,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn canvas_fit_is_uniform_centered_and_uses_the_better_orientation() {
+        for (width, height, vertical) in [
+            (1344.0, 720.0, false), (904.0, 820.0, true),
+            (1844.0, 820.0, false), (644.0, 820.0, true),
+            (1064.0, 874.0, false),
+        ] {
+            let layout = Layout::new(width, height, 10);
+            assert_eq!(layout.vertical, vertical);
+            let (w, h) = if vertical { (740.0, 850.0) } else { (WIDTH, 470.0) };
+            assert!((layout.dx * 2.0 + w * layout.scale - width).abs() < 1e-9);
+            assert!((layout.dy * 2.0 + h * layout.scale - height).abs() < 1e-9);
+            assert!(layout.dx >= 12.0 - 1e-9 && layout.dy >= 12.0 - 1e-9);
+            assert!((layout.dx.min(layout.dy) - 12.0).abs() < 1e-9);
+        }
+    }
+
+    #[test]
     fn projected_send_hits_work_in_both_orientations() {
         for (width, height, vertical) in [(1344.0, 720.0, false), (904.0, 820.0, true), (1844.0, 820.0, false)] {
             let layout = Layout::new(width, height, 10);
@@ -556,9 +603,9 @@ mod tests {
             let mut hit = Hit { x: X_TRUNK - 16.0, y: 48.0, w: 32.0, h: 32.0,
                 target: Target::Mix(0, Some(0)), tooltip: String::new() };
             layout.hit(&mut hit);
-            let (x, y) = layout.point(X_TRUNK, 64.0);
+            let (x, y) = layout.project(X_TRUNK, 64.0);
             assert!(hit.contains(x, y));
-            let (x, y) = layout.point(X_TRUNK + TRUNK_GAP, 64.0);
+            let (x, y) = layout.project(X_TRUNK + TRUNK_GAP, 64.0);
             assert!(!hit.contains(x, y));
             assert!(hit.x >= 0.0 && hit.y >= 0.0 && hit.x + hit.w <= width && hit.y + hit.h <= height);
         }
@@ -570,8 +617,8 @@ mod tests {
         let mut hit = Hit { x: X_MIX, y: 84.0 - 17.0, w: 110.0, h: 34.0,
             target: Target::Mix(0, None), tooltip: String::new() };
         layout.hit(&mut hit);
-        let (x, y) = layout.point(X_MIX, 84.0);
-        let half_width = 55.0 * layout.font_scale();
+        let (x, y) = layout.project(X_MIX, 84.0);
+        let half_width = 55.0 * layout.scale;
         assert!(hit.contains(x - half_width + 1.0, y));
         assert!(hit.contains(x + half_width - 1.0, y));
         assert!(!hit.contains(x + half_width + 1.0, y));
@@ -579,16 +626,26 @@ mod tests {
 
     #[test]
     fn send_cells_select_their_source_and_mix_without_catching_neighbors() {
-        let hits: Vec<_> = (0..4).map(|mix| Hit {
-            x: X_TRUNK + mix as f64 * TRUNK_GAP - 16.0,
-            y: 48.0, w: 32.0, h: 32.0,
-            target: Target::Mix(mix, Some(0)), tooltip: String::new(),
-        }).collect();
-        for mix in 0..4 {
-            let x = X_TRUNK + mix as f64 * TRUNK_GAP;
-            assert_eq!(hit_at(&hits, x, 64.0).map(|h| h.target), Some(Target::Mix(mix, Some(0))));
-            assert!(hit_at(&hits, x, 88.0).is_none());
-            assert!(hit_at(&hits, x + TRUNK_GAP / 2.0, 64.0).is_none());
+        for (width, height) in [(1344.0, 720.0), (904.0, 820.0), (644.0, 820.0)] {
+            let layout = Layout::new(width, height, 10);
+            let hits: Vec<_> = (0..4).map(|mix| {
+                let mut hit = Hit {
+                    x: X_TRUNK + mix as f64 * TRUNK_GAP - 16.0,
+                    y: 48.0, w: 32.0, h: 32.0,
+                    target: Target::Mix(mix, Some(0)), tooltip: String::new(),
+                };
+                layout.hit(&mut hit);
+                hit
+            }).collect();
+            for mix in 0..4 {
+                let x = X_TRUNK + mix as f64 * TRUNK_GAP;
+                let (px, py) = layout.project(x, 64.0);
+                assert_eq!(hit_at(&hits, px, py).map(|h| h.target), Some(Target::Mix(mix, Some(0))));
+                let (px, py) = layout.project(x, 88.0);
+                assert!(hit_at(&hits, px, py).is_none());
+                let (px, py) = layout.project(x + TRUNK_GAP / 2.0, 64.0);
+                assert!(hit_at(&hits, px, py).is_none());
+            }
         }
     }
 }

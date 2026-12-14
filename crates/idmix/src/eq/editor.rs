@@ -51,8 +51,8 @@ impl Eq {
         self.panels.borrow_mut().push(panel.clone());
         panel.add_css_class("eq-panel");
         panel.set_hexpand(true);
-        panel.set_vexpand(true);
-        panel.set_size_request(640, -1);
+        panel.set_valign(gtk::Align::Start);
+        panel.set_size_request(580, -1);
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         header.add_css_class("eq-header");
         let title = gtk::Label::new(Some("Equalizer"));
@@ -76,6 +76,7 @@ impl Eq {
             me.save();
         });
         header.append(&on);
+        let editor = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let phase = (input < MIC).then(|| {
             let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
             let phase = self.phase_editor(input, &body);
@@ -97,19 +98,29 @@ impl Eq {
             g.queue_draw();
         });
         header.append(&range);
-        panel.append(&graph);
+        graph.set_content_width(360);
+        graph.set_content_height(168);
+        let body = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let plot = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        plot.set_hexpand(true);
+        plot.append(&graph);
 
-        let editor = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        let shape_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let shape_row = gtk::Box::new(gtk::Orientation::Vertical, 4);
         let title = gtk::Label::new(Some("Band 1"));
         title.add_css_class("small-label");
         title.set_width_chars(7);
         title.set_xalign(0.0);
-        let shapes = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let shapes = gtk::Box::new(gtk::Orientation::Vertical, 0);
         shapes.add_css_class("linked");
         shapes.add_css_class("segment");
         let mut types = Vec::new();
-        for (label, kind) in TYPES {
+        let mut shape_buttons = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        shapes.append(&shape_buttons);
+        for (index, (label, kind)) in TYPES.into_iter().enumerate() {
+            if index == 3 {
+                shape_buttons = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                shapes.append(&shape_buttons);
+            }
             let button = gtk::ToggleButton::with_label(label);
             let me = self.clone();
             button.connect_clicked(move |_| {
@@ -118,7 +129,7 @@ impl Eq {
                 me.bands.borrow_mut()[input][n].kind = kind;
                 me.changed(input, n);
             });
-            shapes.append(&button);
+            shape_buttons.append(&button);
             types.push(button);
         }
         shapes.set_hexpand(true);
@@ -134,12 +145,12 @@ impl Eq {
             me.enabled[input][n].set(b.is_active());
             me.changed(input, n);
         });
-        shape_row.append(&enabled);
-        let shapes_popover = gtk::Popover::builder().child(&shape_row).build();
-        let shape_button = gtk::MenuButton::builder().child(&title).popover(&shapes_popover).css_classes(["key", "key-s"])
-            .tooltip_text("Band shape and enable").valign(gtk::Align::Center).build();
-        let numbers = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        numbers.append(&shape_button);
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        actions.append(&enabled);
+        shape_row.append(&actions);
+        editor.prepend(&title);
+        editor.append(&shape_row);
+        let numbers = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let knobs = gtk::Box::builder().spacing(4).homogeneous(true).hexpand(true).css_classes(["comp-knobs"]).build();
         let fields = [
             crate::knob::Knob::new("Frequency", 20.0, 20000.0, 1000.0, true, |v| if v >= 1000.0 { format!("{:.2} kHz", v / 1000.0) } else { format!("{v:.0} Hz") }),
@@ -158,11 +169,8 @@ impl Eq {
         let me = self.clone();
         reset.connect_clicked(move |_| me.reset(input, me.selected[input].get()));
         reset.set_valign(gtk::Align::Center);
-        numbers.append(&reset);
+        actions.append(&reset);
         editor.append(&numbers);
-        let editor_scroll = gtk::ScrolledWindow::builder().child(&editor)
-            .hscrollbar_policy(gtk::PolicyType::Never).vscrollbar_policy(gtk::PolicyType::Automatic)
-            .min_content_height(76).max_content_height(96).propagate_natural_height(true).build();
         let band_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         band_bar.set_halign(gtk::Align::Center);
         let bands = std::array::from_fn(|n| {
@@ -185,8 +193,10 @@ impl Eq {
             band_bar.append(&chip);
             (chip, label)
         });
-        panel.append(&band_bar);
-        panel.append(&editor_scroll);
+        plot.append(&band_bar);
+        body.append(&plot);
+        body.append(&editor);
+        panel.append(&body);
         self.editors.borrow_mut().push(Editor { input, graph, title, types, fields, bands, enabled, on, state, phase });
         self.refresh();
         panel

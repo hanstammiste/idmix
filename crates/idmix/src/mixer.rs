@@ -116,8 +116,7 @@ fn fader(max: f64) -> gtk::Scale {
     s.set_size_request(-1, 96);
     s.set_vexpand(true);
     crate::taper::marks(&s, max);
-    crate::widgets::fader_reset(&s, crate::taper::pos(0.0, max));
-    s.set_tooltip_text(Some("Alt+double-click: reset to 0 dB on release · Alt-drag never changes the level"));
+    s.set_tooltip_text(Some("Drag to adjust · Wheel follows fader settings · No double-click reset · Alt-drag never changes the level"));
     crate::wheel::attach(&s, crate::wheel::Kind::Mix, FLOOR_DB, max,
         move |p| crate::taper::db(p, max), move |db| crate::taper::pos(db, max));
     s
@@ -948,7 +947,7 @@ impl Mixer {
                 all_pairs.push(pairs);
             }
             // Keep the overflow scrollbar exposed, with its own space below the strips.
-            let scroll = gtk::ScrolledWindow::builder().child(&board).overlay_scrolling(false).vscrollbar_policy(gtk::PolicyType::Never).hexpand(true).vexpand(true).height_request(288).propagate_natural_height(false).build();
+            let scroll = gtk::ScrolledWindow::builder().child(&board).overlay_scrolling(false).vscrollbar_policy(gtk::PolicyType::Never).hexpand(true).vexpand(true).height_request(288).propagate_natural_height(true).build();
             // Size strips from the viewport, never from space left over after an inline panel.
             let weak_board = board.downgrade();
             scroll.add_tick_callback(move |scroll, _| {
