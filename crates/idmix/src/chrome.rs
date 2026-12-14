@@ -48,7 +48,7 @@ pub(crate) fn header(app: &adw::Application, ui: &Rc<Ui>, stack: &adw::ViewStack
 /// Theme-independent symbolic navigation, drawn at the output's native scale.
 pub(crate) fn navigation_icon(name: &str) -> gtk::DrawingArea {
     let area = gtk::DrawingArea::builder().content_width(16).content_height(16)
-        .valign(gtk::Align::Center).can_target(false).build();
+        .halign(gtk::Align::Center).valign(gtk::Align::Center).can_target(false).build();
     let name = name.to_owned();
     area.set_draw_func(move |area, cr, _, _| {
         let color = area.color();
@@ -125,7 +125,7 @@ fn tab_buttons(stack: &adw::ViewStack, bar: &gtk::Box, header: &adw::HeaderBar) 
         buttons.push((name, b));
     }
     let settings = gtk::ToggleButton::builder().child(&navigation_icon("settings"))
-        .tooltip_text("Settings").css_classes(["settings-button"]).build();
+        .tooltip_text("Settings").css_classes(["flat", "settings-button"]).build();
     let previous = Rc::new(RefCell::new("console".to_owned()));
     let (st, last) = (stack.clone(), previous.clone());
     settings.connect_clicked(move |_| {

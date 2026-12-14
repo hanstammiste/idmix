@@ -32,7 +32,7 @@ headerbar.band button.flat { color: #ffffff; }
 .tabs button:hover { color: #ffffff; }
 .tabs button:checked { color: #ffffff; background: none; }
 .tabs button:focus-visible { outline: 2px solid #e2231a; outline-offset: -2px; }
-headerbar.band button.settings-button { color: #ffffff; background: none; box-shadow: none; padding: 6px; min-width: 24px; }
+headerbar.band button.settings-button { color: #ffffff; padding: 6px; min-width: 24px; }
 headerbar.band button.settings-button:checked { color: #e2231a; background: alpha(#ffffff, 0.1); }
 headerbar.band button.settings-button:focus-visible { outline: 2px solid #e2231a; outline-offset: -2px; }
 .tabs .dot { min-width: 9px; min-height: 9px; border-radius: 999px; background: transparent; }
