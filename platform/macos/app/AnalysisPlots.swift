@@ -131,39 +131,42 @@ struct AnalysisOverview: View {
         // The spectrum reads best wide, so it gets the top row to itself. Below it: scope, bars, numbers.
         GeometryReader { proxy in
             // The scope is a square as tall as the bottom row, which grows with the window while the rest fits.
-            let row = max(Self.row, min(proxy.size.height * 0.48, proxy.size.width - Self.bars - Self.side - 16))
+            // The number column scales with that row, so it fills it instead of leaving a gap below.
+            let row = max(Self.row, min(proxy.size.height * 0.48, (proxy.size.width - Self.bars - 16) / (1 + Self.side / Self.column)))
+            // The number column's natural height is `column`; it is scaled to exactly fill the row.
+            let scale = row / Self.column
             VStack(spacing: 8) {
                 AnalysisBarPlot(presentation: presentation, ticker: ticker, rate: session.rate)
                 HStack(alignment: .top, spacing: 8) {
                     AnalysisVectorPlot(presentation: presentation, settings: AnalysisSettings(), ticker: ticker)
                         .frame(width: row, height: row)
                     AnalysisBarPlot(presentation: presentation, ticker: ticker, rate: nil)
-                    VStack(spacing: Self.numberSpacing) {
-                        HStack(spacing: 5) { number("Peak L", levels.peak_hold.0); number("Peak R", levels.peak_hold.1) }
+                    VStack(spacing: Self.numberSpacing * scale) {
+                        HStack(spacing: 5) { number("Peak L", levels.peak_hold.0, scale: scale); number("Peak R", levels.peak_hold.1, scale: scale) }
                         HStack(spacing: 5) {
-                            truePeak("True peak L", levels.true_peak.0)
-                            truePeak("True peak R", levels.true_peak.1)
+                            truePeak("True peak L", levels.true_peak.0, scale: scale)
+                            truePeak("True peak R", levels.true_peak.1, scale: scale)
                         }
-                        .frame(height: Self.truePeakRow)
-                        HStack(spacing: 5) { number("RMS L", levels.rms.0); number("RMS R", levels.rms.1) }
-                        number("Stereo correlation", levels.correlation, digits: 3, unit: "")
+                        .frame(height: Self.truePeakRow * scale)
+                        HStack(spacing: 5) { number("RMS L", levels.rms.0, scale: scale); number("RMS R", levels.rms.1, scale: scale) }
+                        number("Stereo correlation", levels.correlation, digits: 3, unit: "", scale: scale)
                         AnalysisPhaseMeter(presentation: presentation, correlation: levels.correlation, ticker: ticker)
+                        Spacer(minLength: 0)
                         HStack {
-                            Text("Loudness (LUFS)").font(.caption).foregroundStyle(.secondary)
+                            Text("Loudness (LUFS)").font(.system(size: 10 * scale)).foregroundStyle(.secondary)
                             Spacer()
                             Button("Reset") { session.resetLoudness() }
-                                .controlSize(.small)
+                                .controlSize(scale > 1.25 ? .regular : .small)
                                 .help("Reset integrated loudness and true peak")
                                 .accessibilityLabel("Reset integrated loudness and true peak")
                         }
                         HStack(spacing: 5) {
-                            loudness("M", "Momentary loudness", levels.lufs_momentary)
-                            loudness("S", "Short-term loudness", levels.lufs_short_term)
-                            loudness("I", "Integrated loudness", levels.lufs_integrated)
+                            loudness("M", "Momentary loudness", levels.lufs_momentary, scale: scale)
+                            loudness("S", "Short-term loudness", levels.lufs_short_term, scale: scale)
+                            loudness("I", "Integrated loudness", levels.lufs_integrated, scale: scale)
                         }
-                        Spacer(minLength: 0)
                     }
-                    .frame(width: Self.side)
+                    .frame(width: Self.side * scale)
                 }
                 .frame(height: row)
             }
@@ -175,36 +178,37 @@ struct AnalysisOverview: View {
     static let minimumWindowHeight: CGFloat = 600 + truePeakRow + numberSpacing
     /// Height the number column needs, and the narrowest the level bars may be.
     private static let row: CGFloat = 280 + truePeakRow + numberSpacing
+    private static let column: CGFloat = 286
     private static let bars: CGFloat = 130
     private static let side: CGFloat = 200
 
-    private func loudness(_ label: String, _ name: String, _ value: Float) -> some View {
+    private func loudness(_ label: String, _ name: String, _ value: Float, scale: CGFloat) -> some View {
         let available = value > -200
         let display = available ? value.formatted(.number.precision(.fractionLength(1))) : "—"
-        return number(label, display: display)
+        return number(label, display: display, scale: scale)
             .accessibilityLabel(name)
             .accessibilityValue(available ? "\(display) LUFS" : "Unavailable")
             .help(name)
     }
 
-    private func truePeak(_ label: String, _ value: Float) -> some View {
+    private func truePeak(_ label: String, _ value: Float, scale: CGFloat) -> some View {
         let display = value > -200 ? value.formatted(.number.precision(.fractionLength(2))) + " dBTP" : "—"
-        return number(label, display: display, color: value > -1 ? .orange : .primary)
+        return number(label, display: display, color: value > -1 ? .orange : .primary, scale: scale)
     }
 
-    private func number(_ label: String, _ value: Float, digits: Int = 2, unit: String = " dB") -> some View {
-        number(label, display: value.formatted(.number.precision(.fractionLength(digits))) + unit)
+    private func number(_ label: String, _ value: Float, digits: Int = 2, unit: String = " dB", scale: CGFloat) -> some View {
+        number(label, display: value.formatted(.number.precision(.fractionLength(digits))) + unit, scale: scale)
     }
 
-    private func number(_ label: String, display: String, color: Color = .primary) -> some View {
-        VStack(spacing: 2) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
+    private func number(_ label: String, display: String, color: Color = .primary, scale: CGFloat) -> some View {
+        VStack(spacing: 2 * scale) {
+            Text(label).font(.system(size: 10 * scale)).foregroundStyle(.secondary)
             Text(display)
-                .font(.system(.callout, design: .monospaced))
+                .font(.system(size: 12 * scale, design: .monospaced))
                 .foregroundStyle(color)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 5)
+        .padding(.vertical, 5 * scale)
         .background(.quaternary.opacity(0.55), in: .rect(cornerRadius: 5))
         .accessibilityElement(children: .combine)
     }

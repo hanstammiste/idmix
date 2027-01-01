@@ -47,7 +47,7 @@ struct DetachedMeters: View {
             }
         }
         // idlyser has three panes side by side in its bottom row.
-        .frame(minWidth: tab == .meters ? 360 : tab == .total ? 680 : 560,
+        .frame(minWidth: tab == .meters ? 360 : tab == .total ? 730 : 560,
                minHeight: tab == .meters ? 270 : tab == .total ? AnalysisOverview.minimumWindowHeight : 420)
         .background {
             DesktopBackdrop(wantsMeters: tab == .meters, detached: true) { visible = $0 }.ignoresSafeArea()
