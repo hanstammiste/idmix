@@ -409,7 +409,7 @@ private final class AnalysisMeasurement {
             }
             // Gain drops at once so nothing is drawn outside the plot, and rises over the AGC time.
             envelope = max(peak, envelope + (peak - envelope) * -expm1(-Double(count) / (rate * trace.agcRise)))
-            gain = Float(0.92 / envelope)
+            gain = Float(1 / envelope)
         }
         output.scope.append(left, right, frames: count, xy: trace.xyMode, gain: gain)
     }
