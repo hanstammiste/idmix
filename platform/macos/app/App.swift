@@ -147,6 +147,7 @@ private struct Desk: View {
             ZStack {
                 DesktopBackdrop(wantsMeters: page == .console)
                 Color(nsColor: .windowBackgroundColor).opacity(Glass.frost(custom: glass, system: systemGlass))
+                Surface.shade
             }
             .ignoresSafeArea()
         }

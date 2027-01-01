@@ -59,7 +59,7 @@ struct Outputs: View {
                     .overlay { highlight(3) }
             }
             .frame(height: 236)
-            .background(.regularMaterial, in: .rect(cornerRadius: 15))
+            .background(Surface.card, in: .rect(cornerRadius: 15))
         }
     }
 

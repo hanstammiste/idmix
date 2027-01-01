@@ -208,7 +208,7 @@ struct SignalMap: View {
                 .frame(height: height)
             }
             .padding(.horizontal, 14)
-            .background(.regularMaterial, in: .rect(cornerRadius: 15))
+            .background(Surface.card, in: .rect(cornerRadius: 15))
         }
         .padding(20)
     }

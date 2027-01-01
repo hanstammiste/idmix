@@ -116,7 +116,7 @@ struct Console: View {
                 .scrollPosition(id: $focusedInput, anchor: .center)
                 .defaultScrollAnchor(.leading)
             }
-            .background(.regularMaterial, in: .rect(cornerRadius: 15))
+            .background(Surface.card, in: .rect(cornerRadius: 15))
         }
     }
 }

@@ -10,6 +10,17 @@ enum Appearance {
     }
 }
 
+/// Section boxes sit lighter than the window behind them, in light and dark alike.
+enum Surface {
+    static let card = dynamic(light: NSColor(white: 1, alpha: 0.92), dark: NSColor(white: 1, alpha: 0.09))
+    /// Laid over the window's frosted background.
+    static let shade = dynamic(light: NSColor(white: 0, alpha: 0.09), dark: NSColor(white: 0, alpha: 0.28))
+
+    private static func dynamic(light: NSColor, dark: NSColor) -> Color {
+        Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light })
+    }
+}
+
 enum Glass {
     static let custom = "glassFrost"
     /// System Settings → Appearance → Liquid Glass (0 clear … 1 tinted).
@@ -227,7 +238,7 @@ struct SettingsPage: View {
             VStack(alignment: .leading, spacing: 11, content: rows)
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.regularMaterial, in: .rect(cornerRadius: 15))
+                .background(Surface.card, in: .rect(cornerRadius: 15))
         }
     }
 }

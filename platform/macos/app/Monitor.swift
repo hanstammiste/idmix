@@ -82,7 +82,7 @@ struct Monitor: View {
             }
             .padding(12)
             .frame(maxHeight: .infinity)
-            .background(.regularMaterial, in: .rect(cornerRadius: 15))
+            .background(Surface.card, in: .rect(cornerRadius: 15))
         }
     }
 
