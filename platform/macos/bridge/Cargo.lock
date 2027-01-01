@@ -72,7 +72,7 @@ dependencies = [
 
 [[package]]
 name = "idmix-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "nusb",
  "thiserror",
@@ -80,7 +80,7 @@ dependencies = [
 
 [[package]]
 name = "idmix-native-bridge"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "idmix-core",
  "serde",
