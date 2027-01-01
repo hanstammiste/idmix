@@ -9,7 +9,6 @@ idlyser measures momentary, short-term, and integrated loudness in LUFS, plus tr
 ## Next
 
 - **Monitor knob lights (macOS):** make the lit slits behave like the real iD2's.
-- **README screenshots:** add native Mac screenshots (demo mode). The current ones show Linux only. Terminal screen capture is blocked by macOS, so the maintainer takes them.
 - **macOS (primary):** Verify native menus, appearance, fader gestures and keyboard controls in demo. With permission, verify preset recall, Mix A/B audition, Reference Level, direct output routing, sample rate and clock switching on hardware.
 - **Linux (maintenance):** Build and run the GTK app on Linux; fix build and runtime regressions. Check fractional scaling and pointer interactions using demo. No new GTK design pass is planned.
 - **Shared device work:** Find a safe readback for the initial SMART arming state. Verify adjustable HPF and visual EQ changes on hardware. Check whether analogue mixer mute should also update the hardware input mute.

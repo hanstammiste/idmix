@@ -1,6 +1,6 @@
 # iD2 MK3 feature parity
 
-The native macOS app is the priority. Linux GTK receives fixes, but does not have to match the native app feature for feature. The [README](../README.md) lists the available controls. Implemented does not mean hardware-verified; see the [roadmap](ROADMAP.md) for pending checks.
+The native macOS app is the priority. Linux GTK receives fixes, but does not have to match the native app feature for feature. The [README](../README.md) and [LINUX.md](LINUX.md) list the available controls. Implemented does not mean hardware-verified; see the [roadmap](ROADMAP.md) for pending checks.
 
 ## Platform differences
 
