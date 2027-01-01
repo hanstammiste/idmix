@@ -54,15 +54,6 @@ pub(super) fn text(cr: &gtk::cairo::Context, x: f64, y: f64, size: f64, value: &
 }
 
 impl Eq {
-    pub(super) fn coeffs(&self, input: usize) -> [[f64; 6]; 4] {
-        let bands = self.bands.borrow()[input];
-        std::array::from_fn(|n| {
-            let mut b = bands[n];
-            if !self.enabled[input][n].get() { b.kind = FilterType::Bypass; }
-            dsp::svf(&b, GRAPH_FS)
-        })
-    }
-
     pub(super) fn draw_graph(&self, input: usize, area: &gtk::DrawingArea, cr: &gtk::cairo::Context, w: f64, h: f64, pointer: Option<(f64, f64)>) {
         let plot = Plot::new(w, h, self.ranges[input].get());
         cr.set_source_rgb(0.065, 0.065, 0.065);
@@ -94,7 +85,7 @@ impl Eq {
         }
         let on = self.on[input].get();
         let bands = self.bands.borrow()[input];
-        let coeffs = self.coeffs(input);
+        let coeffs = self.host.coeffs(input, GRAPH_FS);
         let hover = pointer.and_then(|(x, y)| hit_test(&bands, plot, x, y));
         let selected = self.selected[input].get();
         let _ = cr.save();

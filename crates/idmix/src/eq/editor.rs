@@ -66,14 +66,8 @@ impl Eq {
         let me = self.clone();
         on.connect_active_notify(move |s| {
             if me.loading.get() { return; }
-            me.on[input].set(s.is_active());
-            if let Some(other) = me.mirror(input) {
-                me.copy_processing(input, other);
-                for n in 0..4 { me.upload(other, n); }
-            }
-            for n in 0..4 { me.upload(input, n); }
+            me.set_on(input, s.is_active());
             me.refresh();
-            me.save();
         });
         header.append(&on);
         let editor = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -203,18 +197,9 @@ impl Eq {
     }
 
     pub(super) fn set_value(&self, input: usize, field: usize, value: f64) {
-        let n = self.selected[input].get();
-        {
-            let mut bands = self.bands.borrow_mut();
-            let b = &mut bands[input][n];
-            match field {
-                0 => b.freq = value.clamp(20.0, 20000.0).round(),
-                1 if has_gain(b.kind) => b.gain_db = (value.clamp(-GAIN_DB, GAIN_DB) * 10.0).round() / 10.0,
-                2 => b.q = round_q(value),
-                _ => return,
-            }
-        }
-        self.changed(input, n);
+        if self.loading.get() { return; }
+        self.host.set_value(input, self.selected[input].get(), field, value);
+        self.refresh();
     }
 
     pub(super) fn step_value(&self, input: usize, field: usize, direction: f64, fine: bool) {

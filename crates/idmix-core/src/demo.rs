@@ -62,6 +62,7 @@ impl Default for DemoDevice {
             (Ctl::ClockSource, Value::Int(0)),
             (Ctl::MonitorVolume, Value::Real(-30.0)),
             (Ctl::MonitorSource, Value::Int(28)),
+            (Ctl::ReferenceLevel, Value::Real(-20.0)),
             (Ctl::Dim, Value::Bool(false)),
             (Ctl::DimAmount, Value::Real(-15.0)),
             (Ctl::VolumeRecall, Value::Bool(true)),
@@ -134,6 +135,12 @@ impl Transport for DemoDevice {
         let mut state = self.state.borrow_mut();
         state.advance();
         state.store(p, data.to_vec());
+        // Like the device: Reference is a trigger that copies the reference level and stays off.
+        if p == Ctl::Reference.param() && data == [1] {
+            let level = state.value(Ctl::ReferenceLevel);
+            state.set(Ctl::MonitorVolume, level);
+            state.set(Ctl::Reference, Value::Bool(false));
+        }
         if p == Ctl::SgTrigger.param() {
             match state.value(Ctl::SgTrigger).as_int() {
                 1 => {
@@ -249,6 +256,7 @@ mod tests {
         for (ctl, want) in [
             (Ctl::SampleRate, Value::Int(48000)), (Ctl::ClockSource, Value::Int(0)),
             (Ctl::MonitorVolume, Value::Real(-30.0)), (Ctl::MonitorSource, Value::Int(28)),
+            (Ctl::ReferenceLevel, Value::Real(-20.0)),
             (Ctl::Dim, Value::Bool(false)), (Ctl::DimAmount, Value::Real(-15.0)),
             (Ctl::VolumeRecall, Value::Bool(true)), (Ctl::Gain(0), Value::Real(30.0)),
             (Ctl::Gain(1), Value::Real(0.0)), (Ctl::SgDuration, Value::Int(5000)),

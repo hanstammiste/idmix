@@ -42,9 +42,10 @@
 9. **Packaging**: README screenshots, AUR package, then Flathub. (Published: github.com/hanstammiste/idmix; the full dev history stays on the local branch `history-private`.)
 
 ## Next session
-- Priority (owner): parity with iD Control, which stopped working on the owner's Mac. Wanted: mixer preset save/load, settable Reference Level, Mix A/B solo to the monitors, mono (L/R) routing and computer audio straight to headphones. Not picked: correction EQ, RoomTune. See `docs/PARITY.md`.
-- Open decision: build these in the GTK app first (recommended) or go straight to a native SwiftUI Mac app (Liquid Glass look, sharing `idmix-core`). Owner wants it as lightweight as possible; measured on macOS: 109 MB memory, about 24% of one core while running.
-- On macOS, verify audible controls, sample rate changes and clock switching with the owner (USB writes work: one same-value write).
+- The native macOS app has a SwiftUI Console with Pre and FX panels, a Signal map, Settings and a separate Output Meters window. It shares the Rust mixer and EQ model with GTK. `sh platform/macos/app/build.sh` installs `~/Applications/idmix-native.app` (read-only by default); Linux keeps GTK.
+- The native app has mixer preset Save/Open, Reference Level, Mix A/B audition, mono L/R routing and direct computer playback to headphones. Configurable fader click and scroll behaviour has not been ported; monitor correction and RoomTune are parked. See `docs/PARITY.md`.
+- Verify native pointer, menu and appearance behaviour, then verify Mix A/B audition, Reference Level, preset restore, sample rate and clock switching on hardware with permission.
+- After the native app is confirmed in use: switch `platform/macos/install.sh` and README to the native app and drop the GTK macOS glue. README still describes GTK on macOS.
 - Build and start the app on Linux: the GUI has not been compiled there since the macOS port (only idmix-core was cross-checked).
 - Parity quick win 6 is complete: Trim is always shown in Pre and a tooltip explains Gain, Trim and headroom. Pan and knobs reset with Alt+double-click on release; Alt-drag changes nothing and desktop bindings take priority. All faders (sends, masters, outputs, monitor) have no reset because they have no established safe default.
 - SmartGain's initial hardware SMART arming state still needs a safe readback mapping; named selection, bulk selection and result counts are implemented.
@@ -70,7 +71,7 @@
   with click-to-jump on/off; double-click vs drag on knobs and EQ nodes; Shift pressed mid-drag;
   right-click menu on an EQ node; wheel gating with the key held/not held (the row should scroll
   instead); releasing the 48V hold outside its button.
-- Display note: the author's 4K screen runs at 1.25 scaling (3072×1728 logical); check layouts there.
+- Check layouts at fractional display scaling.
 
 ## Goal: parity with iD Control, clean-room
 Everything iD Control does for the iD2, implemented from scratch: no Audient code, binaries,
@@ -112,21 +113,19 @@ used only to learn the protocol. Checklist against the documentation sections:
 - HP1 "Virtual Thru": idmix uses router codes 12/14/16 for Virtual Thru 1+2/3+4/5+6; another
   open-source MK3 app maps Virtual Thru to codes 0x0A-0x0F (10-15). Needs an audible test with the
   owner before changing anything. Main = 0x2B for HP1 and 0x27 for Main out agree.
-- `ENT_SYSTEM` (unit 0): cs 0 reads 1 (boot finished) and cs 12 reads 1 (host online) on the owner's
-  unit; the other app writes cs 12 = 1 on connect and waits for cs 0 != 0. Maybe related to the one-off
-  EPROTO lockup; idmix does neither yet (a write to cs 12 would need care).
+- `ENT_SYSTEM` (unit 0): cs 0 reads 1 (boot finished) and cs 12 reads 1 (host online) on an iD2 MK3.
+  Another app writes cs 12 = 1 on connect and waits for cs 0 != 0. idmix does neither.
 - Docs: muting an analogue input in iD Control pulses its hardware button, so mixer mute for
   inputs 1–2 may be the input mute (1, a, 1) rather than a −128 dB send. Verify.
 - Docs give Dim Amount −12…0 dB (default −10); the tested unit reads −15 dB.
-- Once the control channel stopped answering (EPROTO on every request) until the iD2 was
-  replugged, while it was connected through a USB hub that had likely gone to sleep. Unconfirmed.
+- A control-channel failure (EPROTO on every request) once required reconnecting the iD2. Cause unknown.
 
 ## Never
 - Request 5 commands (save/load boot state, reset, erase, reboot) and anything DFU/firmware.
 
 ## Testing notes
 - Writes only with `IDMIX_ENABLE_WRITES=1`; every write is logged to stderr with a timestamp.
-- Run `~/builds/idmix/target/debug/idmix 2>/tmp/idmix.log`; only one copy runs at a time
+- From the repository root, run `target/debug/idmix 2>/tmp/idmix.log`; only one copy runs at a time
   (GTK single instance), so close the desktop window before starting a test copy.
 - Hardware tests: `target/debug/examples/probe` (`get`, `set`, `meters`, `changes`, `hpf`, `bell`).
 - Always start the app after a change before committing (a startup panic once slipped through).

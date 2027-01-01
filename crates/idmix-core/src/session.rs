@@ -52,12 +52,36 @@ pub enum SyncChoice {
     Skip,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
+pub enum PresetAction {
+    List,
+    Save { name: String, host: state::PresetHost, overwrite: bool },
+    Apply { name: String },
+}
+
+/// Result of a preset command. Host state is returned to the frontend for adoption;
+/// applying it to the UI (and uploading its optional EQ) belongs to that frontend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PresetEvent {
+    Listed(Vec<String>),
+    Saved,
+    /// Ask the user before sending Save again with `overwrite: true`.
+    OverwriteRequired,
+    Applied { host: state::PresetHost, applied: usize, remaining: usize },
+}
+
+#[derive(Debug, Clone)]
 pub enum Cmd {
     /// Use an in-memory device until quitting; ignored while connected.
     Demo,
+    /// Suspend or resume polling meters. Other device state still updates.
+    Metering(bool),
+    /// Temporarily monitor Mix A (30) or B (32); None restores the previous source.
+    Audition(Option<i32>),
     Set(Ctl, Value),
     Sync(SyncChoice),
+    /// Perform one preset operation, returning its result without involving the meter stream.
+    Preset { action: PresetAction, reply: Sender<Result<PresetEvent, String>> },
     /// Program one input EQ band (slot 4..=7); `bypass` uploads a flat band.
     EqBand { input: u8, slot: u8, band: crate::dsp::Band, bypass: bool },
     /// Program the variable-phase / polarity slot of a mic input. `kind` is `AllPass1`,
@@ -67,10 +91,10 @@ pub enum Cmd {
     Quit,
 }
 
-/// Hardware writes happen only when `IDMIX_ENABLE_WRITES` is set; otherwise the
+/// Hardware writes happen only when `IDMIX_ENABLE_WRITES=1`; otherwise the
 /// session only reads and UI changes snap back to the device's value.
 pub fn writes_enabled() -> bool {
-    std::env::var_os("IDMIX_ENABLE_WRITES").is_some()
+    std::env::var_os("IDMIX_ENABLE_WRITES").as_deref() == Some(std::ffi::OsStr::new("1"))
 }
 
 /// Starts the worker thread. `emit` is called from that thread. Send [`Cmd::Quit`] and
@@ -88,6 +112,8 @@ pub fn spawn(demo: bool, emit: impl Fn(Event) + Send + 'static) -> (Sender<Cmd>,
 fn run(rx: &Receiver<Cmd>, emit: &dyn Fn(Event), mut demo: bool) {
     let by_param: HashMap<Param, Ctl> = Ctl::all().into_iter().map(|c| (c.param(), c)).collect();
     let mut last_error = String::new();
+    let mut metering = true;
+    let mut audition_restore = None;
     loop {
         // Once demo is requested, leave subsequent commands for its connection.
         while !demo {
@@ -95,18 +121,23 @@ fn run(rx: &Receiver<Cmd>, emit: &dyn Fn(Event), mut demo: bool) {
             match cmd {
                 Cmd::Quit => return,
                 Cmd::Demo => demo = true,
+                Cmd::Metering(on) => metering = on,
+                Cmd::Preset { reply, .. } => preset_disconnected(reply),
                 _ => {}
             }
         }
         let opened = if demo {
             Conn::connect(Box::new(crate::demo::DemoDevice::default()), true, emit)
         } else {
-            Conn::open(emit)
+            Conn::open(emit, &mut audition_restore)
         };
         match opened {
             Ok(mut conn) => {
                 last_error.clear();
-                let Some(reason) = conn.serve(rx, &by_param) else { return };
+                let Some(reason) = conn.serve(rx, &by_param, &mut metering) else { return };
+                if !demo && let Some(source) = conn.audition_restore {
+                    audition_restore = Some((conn.serial, source));
+                }
                 emit(Event::Disconnected(reason));
             }
             Err(e) => {
@@ -122,9 +153,15 @@ fn run(rx: &Receiver<Cmd>, emit: &dyn Fn(Event), mut demo: bool) {
         match rx.recv_timeout(RECONNECT_EVERY) {
             Err(RecvTimeoutError::Disconnected) | Ok(Cmd::Quit) => return,
             Ok(Cmd::Demo) => demo = true,
+            Ok(Cmd::Metering(on)) => metering = on,
+            Ok(Cmd::Preset { reply, .. }) => preset_disconnected(reply),
             _ => {}
         }
     }
+}
+
+fn preset_disconnected(reply: Sender<Result<PresetEvent, String>>) {
+    let _ = reply.send(Err("Connect the iD2 to use mixer presets.".into()));
 }
 
 #[derive(PartialEq, Eq)]
@@ -143,6 +180,10 @@ struct Conn<'a> {
     values: HashMap<Ctl, Vec<u8>>,
     persist: Persist,
     dirty: bool,
+    audition_restore: Option<i32>,
+    /// Monitor level from before Reference was engaged. The device only copies the reference
+    /// level into the monitor level and reads back "off", so being engaged is our state.
+    reference_from: Option<Vec<u8>>,
     demo: bool,
     writes: bool,
 }
@@ -150,8 +191,11 @@ struct Conn<'a> {
 type Res<T> = crate::usb::Result<T>;
 
 impl<'a> Conn<'a> {
-    fn open(emit: &'a dyn Fn(Event)) -> Res<Self> {
-        Self::connect(Box::new(Device::open()?), false, emit)
+    fn open(emit: &'a dyn Fn(Event), audition_restore: &mut Option<(String, i32)>) -> Res<Self> {
+        let mut conn = Self::connect(Box::new(Device::open()?), false, emit)?;
+        conn.restore_interrupted_audition(audition_restore)?;
+        conn.check_saved();
+        Ok(conn)
     }
 
     fn connect(dev: Box<dyn Transport>, demo: bool, emit: &'a dyn Fn(Event)) -> Res<Self> {
@@ -174,6 +218,8 @@ impl<'a> Conn<'a> {
             values: HashMap::new(),
             persist: if demo { Persist::Off } else { Persist::Undecided },
             dirty: false,
+            audition_restore: None,
+            reference_from: None,
             demo,
             writes: writes_enabled() || demo,
         };
@@ -190,8 +236,6 @@ impl<'a> Conn<'a> {
         }
         if demo {
             emit(Event::Ready);
-        } else {
-            conn.check_saved();
         }
         Ok(conn)
     }
@@ -205,12 +249,38 @@ impl<'a> Conn<'a> {
             self.dev.get(ctl.param(), ctl.kind().size())?
         };
         if let Some(v) = ctl.kind().decode(&raw) {
+            if ctl == Ctl::Reference && self.reference_from.is_some() {
+                return Ok(());
+            }
+            // Any other monitor level (knob or fader) means we have left Reference.
+            if ctl == Ctl::MonitorVolume && self.reference_from.is_some()
+                && self.values.get(&Ctl::ReferenceLevel) != Some(&raw)
+            {
+                self.reference_from = None;
+                (self.emit)(Event::Value(Ctl::Reference, Value::Bool(false)));
+            }
             (self.emit)(Event::Value(ctl, v));
             if (ctl.syncable() || ctl == Ctl::MonitorVolume) && self.values.get(&ctl) != Some(&raw) {
                 self.dirty = true;
             }
             self.values.insert(ctl, raw);
         }
+        Ok(())
+    }
+
+    fn reference(&mut self, on: bool) -> Res<()> {
+        let volume = Ctl::MonitorVolume;
+        if on && self.reference_from.is_none() {
+            self.read(volume)?;
+            let previous = self.values.get(&volume).cloned();
+            self.dev.set(Ctl::Reference.param(), &[1])?;
+            self.read(volume)?;
+            self.reference_from = previous;
+        } else if !on && let Some(previous) = self.reference_from.take() {
+            self.dev.set(volume.param(), &previous)?;
+            self.read(volume)?;
+        }
+        (self.emit)(Event::Value(Ctl::Reference, Value::Bool(self.reference_from.is_some())));
         Ok(())
     }
 
@@ -241,6 +311,9 @@ impl<'a> Conn<'a> {
             self.values.insert(ctl, ctl.kind().encode(Value::Int(freq)));
             self.dirty = true;
             return self.read(ctl);
+        }
+        if ctl == Ctl::Reference {
+            return self.reference(v.as_bool());
         }
         self.dev.set(ctl.param(), &ctl.kind().encode(v))?;
         // Re-read so everyone sees what the device actually holds.
@@ -328,6 +401,11 @@ impl<'a> Conn<'a> {
                 } else {
                     k.decode(bytes)?
                 };
+                let want = match ctl {
+                    Ctl::Send { .. } => Value::Real(want.as_f64().min(crate::mixer::FADER_MAX)),
+                    Ctl::MixMaster(_) => Value::Real(want.as_f64().min(0.0)),
+                    _ => want,
+                };
                 let actual = k.decode(raw)?;
                 let equal = match ctl {
                     Ctl::Send { .. } | Ctl::MixMaster(_) => {
@@ -386,29 +464,125 @@ impl<'a> Conn<'a> {
         }
     }
 
-    fn save(&mut self) {
-        if self.demo || self.persist != Persist::Save {
-            return;
+    fn restore_interrupted_audition(&mut self, pending: &mut Option<(String, i32)>) -> Res<()> {
+        if self.writes && let Some((serial, source)) = pending && *serial == self.serial {
+            self.write(Ctl::MonitorSource, Value::Int(*source))?;
+            *pending = None;
         }
-        // The monitor level is never synced, but kept for Volume Recall.
-        let snap: Snapshot = self
-            .values
-            .iter()
-            .filter(|(c, _)| c.syncable() || **c == Ctl::MonitorVolume)
+        Ok(())
+    }
+
+    fn audition(&mut self, source: Option<i32>) -> Res<()> {
+        let ctl = Ctl::MonitorSource;
+        match source {
+            Some(source @ (30 | 32)) if self.writes && self.persist != Persist::Undecided => {
+                if self.audition_restore.is_none() {
+                    let Some(previous) = self.values.get(&ctl).and_then(|b| ctl.kind().decode(b)) else { return Ok(()) };
+                    self.audition_restore = Some(previous.as_int());
+                }
+                self.write(ctl, Value::Int(source))
+            }
+            None => {
+                if let Some(previous) = self.audition_restore {
+                    self.write(ctl, Value::Int(previous))?;
+                    self.audition_restore = None;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn snapshot(&self, for_volume_recall: bool) -> Snapshot {
+        self.values.iter()
+            .filter(|(c, _)| c.syncable() || (for_volume_recall && **c == Ctl::MonitorVolume))
             .map(|(c, raw)| {
                 let bytes = if matches!(c, Ctl::HpfFreq(_)) {
                     let band = crate::dsp::Band { kind: crate::dsp::FilterType::HighPass2, freq: c.kind().decode(raw).unwrap().as_f64(), gain_db: 0.0, q: 0.707 };
                     crate::dsp::record(&band).to_vec()
+                } else if *c == Ctl::MonitorSource && let Some(previous) = self.audition_restore {
+                    c.kind().encode(Value::Int(previous))
                 } else {
                     raw.clone()
                 };
                 (c.param(), bytes)
             })
-            .collect();
-        match state::save(&self.serial, &snap) {
+            .collect()
+    }
+
+    fn save(&mut self) {
+        if self.demo || self.persist != Persist::Save {
+            return;
+        }
+        // The monitor level is never synced, but kept for Volume Recall.
+        match state::save(&self.serial, &self.snapshot(true)) {
             Ok(()) => self.dirty = false,
             Err(e) => eprintln!("idmix: saving settings failed: {e}"),
         }
+    }
+
+    fn restore(&mut self, saved: &Snapshot) -> Res<(usize, usize)> {
+        let diff = self.differences(saved);
+        for &(ctl, value) in &diff {
+            self.write(ctl, value)?;
+        }
+        let remaining = self.differences(saved).len();
+        Ok((diff.len() - remaining, remaining))
+    }
+
+    fn restore_preset(&mut self, mut saved: Snapshot) -> Res<(usize, usize)> {
+        for ctl in [Ctl::MonitorMute, Ctl::Dim].into_iter().chain((0..crate::controls::OUTPUTS).map(Ctl::OutMute)) {
+            saved.remove(&ctl.param());
+        }
+        for output in 0..6 {
+            let ctl = Ctl::Route(output);
+            if let Some(raw) = saved.get(&ctl.param())
+                && ctl.kind().decode(raw).is_some_and(|v| (12..=17).contains(&v.as_int()))
+                && self.values.get(&ctl) != Some(raw)
+            {
+                saved.remove(&ctl.param());
+            }
+        }
+        self.restore(&saved)
+    }
+
+    fn preset(&mut self, action: PresetAction, by_param: &HashMap<Param, Ctl>) -> Res<Result<PresetEvent, String>> {
+        if self.demo {
+            return Ok(Err("Mixer presets are unavailable in demo mode.".into()));
+        }
+        if matches!(action, PresetAction::Apply { .. }) {
+            if !self.writes {
+                return Ok(Err("Cannot load a mixer preset in read-only mode. Start idmix with IDMIX_ENABLE_WRITES=1.".into()));
+            }
+            if self.persist == Persist::Undecided {
+                return Ok(Err("Choose how to sync the iD2 before loading a mixer preset.".into()));
+            }
+        }
+        let Some(config) = state::config_dir() else {
+            return Ok(Err("Cannot find the idmix configuration folder: set HOME or XDG_CONFIG_HOME.".into()));
+        };
+        Ok(match action {
+            PresetAction::List => state::list_presets(&config).map(PresetEvent::Listed)
+                .map_err(|e| format!("Could not list mixer presets: {e}")),
+            PresetAction::Save { name, host, overwrite } => {
+                self.drain_changes(by_param)?;
+                let preset = state::Preset { device: self.snapshot(false), host };
+                match state::save_preset(&config, &name, &preset, overwrite) {
+                    Ok(()) => Ok(PresetEvent::Saved),
+                    Err(e) if !overwrite && e.kind() == std::io::ErrorKind::AlreadyExists => Ok(PresetEvent::OverwriteRequired),
+                    Err(e) => Err(format!("Could not save mixer preset: {e}")),
+                }
+            }
+            PresetAction::Apply { name } => match state::load_preset(&config, &name) {
+                Ok(preset) => {
+                    self.audition(None)?;
+                    self.drain_changes(by_param)?;
+                    let (applied, remaining) = self.restore_preset(preset.device)?;
+                    Ok(PresetEvent::Applied { host: preset.host, applied, remaining })
+                }
+                Err(e) => Err(format!("Could not open mixer preset: {e}")),
+            },
+        })
     }
 
     fn sync(&mut self, choice: SyncChoice) -> Res<()> {
@@ -423,17 +597,13 @@ impl<'a> Conn<'a> {
             }
             SyncChoice::ToDevice if self.writes => {
                 let saved = state::load(&self.serial).unwrap_or_default();
-                let diff = self.differences(&saved);
-                for &(ctl, v) in &diff {
-                    self.write(ctl, v)?;
-                }
-                let left = self.differences(&saved).len();
+                let (applied, remaining) = self.restore(&saved)?;
                 self.persist = Persist::Save;
                 self.save();
-                if left == 0 {
-                    format!("Restored {} settings to the iD2.", diff.len())
+                if remaining == 0 {
+                    format!("Restored {applied} settings to the iD2.")
                 } else {
-                    format!("Restored {} settings; {left} were not accepted by the iD2.", diff.len() - left)
+                    format!("Restored {applied} settings; {remaining} were not accepted by the iD2.")
                 }
             }
             SyncChoice::ToDevice | SyncChoice::Skip => {
@@ -446,13 +616,13 @@ impl<'a> Conn<'a> {
     }
 
     /// Runs until the device fails (returns the reason) or the app quits (returns None).
-    fn serve(&mut self, rx: &Receiver<Cmd>, by_param: &HashMap<Param, Ctl>) -> Option<String> {
-        let result = self.serve_connected(rx, by_param);
+    fn serve(&mut self, rx: &Receiver<Cmd>, by_param: &HashMap<Param, Ctl>, metering: &mut bool) -> Option<String> {
+        let result = self.serve_connected(rx, by_param, metering);
         self.save();
         result
     }
 
-    fn serve_connected(&mut self, rx: &Receiver<Cmd>, by_param: &HashMap<Param, Ctl>) -> Option<String> {
+    fn serve_connected(&mut self, rx: &Receiver<Cmd>, by_param: &HashMap<Param, Ctl>, metering: &mut bool) -> Option<String> {
         let mut next_meter = Instant::now();
         let mut next_save = Instant::now() + SAVE_EVERY;
         let mut next_sg = Instant::now();
@@ -471,6 +641,12 @@ impl<'a> Conn<'a> {
                 Cmd::Set(ctl, _) => seen.insert(*ctl),
                 Cmd::EqBand { input, slot, .. } => seen_eq.insert((*input, *slot)),
                 Cmd::Apf { input, .. } => seen_eq.insert((*input, 1)),
+                // Keep the writes on either side of a preset operation in order.
+                Cmd::Preset { .. } => {
+                    seen.clear();
+                    seen_eq.clear();
+                    true
+                }
                 _ => true,
             });
             cmds.reverse();
@@ -478,18 +654,37 @@ impl<'a> Conn<'a> {
             let mut quit = false;
             for cmd in cmds {
                 r = r.and_then(|()| match cmd {
-                    Cmd::Set(ctl, v) if self.writes && !ctl.read_only() => self.write(ctl, v),
+                    Cmd::Set(ctl, v) if self.writes && !ctl.read_only() => {
+                        self.write(ctl, v)?;
+                        if ctl == Ctl::MonitorSource { self.audition_restore = None; }
+                        Ok(())
+                    }
                     // Re-read so the UI snaps back to the device's value.
                     Cmd::Set(ctl, _) => self.read(ctl),
                     Cmd::Sync(choice) => self.sync(choice),
+                    Cmd::Audition(source) => self.audition(source),
+                    Cmd::Preset { action, reply } => match self.preset(action, by_param) {
+                        Ok(result) => {
+                            let _ = reply.send(result);
+                            Ok(())
+                        }
+                        Err(e) => {
+                            let _ = reply.send(Err(format!("Could not complete the mixer preset operation: {e}")));
+                            Err(e)
+                        }
+                    },
                     Cmd::EqBand { input, slot, band, bypass } if self.writes => self.write_eq(input, slot, &band, bypass),
                     Cmd::EqBand { .. } => Ok(()),
                     Cmd::Apf { input, kind, phase, polarity } if self.writes => self.write_apf(input, kind, phase, polarity),
                     Cmd::Apf { .. } => Ok(()),
                     Cmd::Demo => Ok(()),
+                    Cmd::Metering(on) => {
+                        *metering = on;
+                        Ok(())
+                    }
                     Cmd::Quit => {
                         quit = true;
-                        Ok(())
+                        self.audition(None)
                     }
                 });
             }
@@ -502,7 +697,7 @@ impl<'a> Conn<'a> {
                 return Some(e.to_string());
             }
             let now = Instant::now();
-            if now >= next_meter {
+            if *metering && now >= next_meter {
                 next_meter = now + METER_EVERY;
                 match meters(self.dev.as_ref()) {
                     Ok(m) => (self.emit)(m),
@@ -579,6 +774,25 @@ mod tests {
     use std::cell::RefCell;
 
     #[test]
+    fn reference_toggles_back_every_time_and_a_new_level_releases_it() {
+        let engaged = RefCell::new(false);
+        let emit = |e| if let Event::Value(Ctl::Reference, v) = e { *engaged.borrow_mut() = v.as_bool() };
+        let mut conn = Conn::connect(Box::new(crate::demo::DemoDevice::default()), true, &emit).unwrap();
+        let level = |c: &Conn| c.values[&Ctl::MonitorVolume].clone();
+        let (before, reference) = (level(&conn), conn.values[&Ctl::ReferenceLevel].clone());
+        for _ in 0..2 {
+            conn.write(Ctl::Reference, Value::Bool(true)).unwrap();
+            conn.read(Ctl::Reference).unwrap();
+            assert!(*engaged.borrow() && level(&conn) == reference);
+            conn.write(Ctl::Reference, Value::Bool(false)).unwrap();
+            assert!(!*engaged.borrow() && level(&conn) == before);
+        }
+        conn.write(Ctl::Reference, Value::Bool(true)).unwrap();
+        conn.write(Ctl::MonitorVolume, Value::Real(-50.0)).unwrap();
+        assert!(!*engaged.borrow());
+    }
+
+    #[test]
     fn sync_ignores_mixer_floor_and_wire_rounding_but_preserves_level_and_sign() {
         let emit = |_| {};
         let mut conn = Conn::connect(Box::new(crate::demo::DemoDevice::default()), true, &emit).unwrap();
@@ -587,9 +801,9 @@ mod tests {
             for (actual, saved, differs) in [
                 (-127.0, -128.0, false),
                 (-120.0, -128.0, false),
-                (0.0, -1.0 / 256.0, false),
-                (0.0, 12.0 / 256.0, false),
-                (0.0, 13.0 / 256.0, true),
+                (-1.0, -1.0 - 1.0 / 256.0, false),
+                (-1.0, -1.0 + 12.0 / 256.0, false),
+                (-1.0, -1.0 + 13.0 / 256.0, true),
                 (-0.26, 0.26, true),
                 (0.0, -0.26, true),
                 (-119.0, -128.0, true),
@@ -599,6 +813,95 @@ mod tests {
                 assert_eq!(!conn.differences(&snapshot).is_empty(), differs, "{ctl:?}: {actual} vs {saved}");
             }
         }
+    }
+
+    #[test]
+    fn preset_restore_leaves_listening_controls_and_new_direct_routes_unchanged() {
+        let emit = |_| {};
+        let mut conn = Conn::connect(Box::new(crate::demo::DemoDevice::default()), true, &emit).unwrap();
+        let excluded = [
+            (Ctl::MonitorVolume, Value::Real(-30.0), Value::Real(-50.0)),
+            (Ctl::OutVolume(4), Value::Real(-20.0), Value::Real(-50.0)),
+            (Ctl::Phantom(0), Value::Bool(false), Value::Bool(true)),
+            (Ctl::AltSpeakers, Value::Bool(false), Value::Bool(true)),
+            (Ctl::MonitorMute, Value::Bool(true), Value::Bool(false)),
+            (Ctl::Dim, Value::Bool(true), Value::Bool(false)),
+            (Ctl::OutMute(4), Value::Bool(true), Value::Bool(false)),
+            (Ctl::Route(0), Value::Int(28), Value::Int(12)),
+            (Ctl::Route(5), Value::Int(14), Value::Int(17)),
+        ];
+        let restored = [
+            (Ctl::Gain(0), Value::Real(10.0), Value::Real(20.0)),
+            (Ctl::Route(1), Value::Int(12), Value::Int(30)),
+            (Ctl::Route(6), Value::Int(28), Value::Int(16)),
+        ];
+        for (ctl, actual, _) in excluded.into_iter().chain(restored) {
+            conn.write(ctl, actual).unwrap();
+        }
+        let snapshot = excluded.into_iter().chain(restored)
+            .map(|(ctl, _, want)| (ctl.param(), ctl.kind().encode(want))).collect();
+        assert_eq!(conn.restore_preset(snapshot).unwrap(), (restored.len(), 0));
+        for (ctl, _, want) in restored {
+            assert_eq!(conn.values[&ctl], ctl.kind().encode(want));
+        }
+        for (ctl, actual, _) in excluded {
+            assert_eq!(conn.values[&ctl], ctl.kind().encode(actual));
+        }
+    }
+
+    #[test]
+    fn saved_levels_cannot_exceed_their_fader_maxima() {
+        let mut conn = Conn::connect(Box::new(crate::demo::DemoDevice::default()), true, &|_| {}).unwrap();
+        let send = Ctl::Send { mix: 0, input: 0, right: false };
+        let master = Ctl::MixMaster(2);
+        conn.write(master, Value::Real(-10.0)).unwrap();
+        let saved = [send, master].map(|ctl| (ctl.param(), ctl.kind().encode(Value::Real(127.0)))).into();
+        assert_eq!(conn.restore(&saved).unwrap(), (2, 0));
+        for (ctl, db) in [(send, crate::mixer::FADER_MAX), (master, 0.0)] {
+            assert_eq!(conn.dev.get(ctl.param(), 2).unwrap(), ctl.kind().encode(Value::Real(db)));
+        }
+    }
+
+    #[test]
+    fn interrupted_audition_is_restored_only_on_the_original_device_with_writes() {
+        let dev = crate::demo::DemoDevice::default();
+        let ctl = Ctl::MonitorSource;
+        let audition = ctl.kind().encode(Value::Int(32));
+        dev.set(ctl.param(), &audition).unwrap();
+        let mut conn = Conn::connect(Box::new(dev), true, &|_| {}).unwrap();
+        let mut pending = Some(("Other device".into(), 28));
+        conn.restore_interrupted_audition(&mut pending).unwrap();
+        assert_eq!(conn.values[&ctl], audition);
+        assert!(pending.is_some());
+        pending = Some((conn.serial.clone(), 28));
+        conn.writes = false;
+        conn.restore_interrupted_audition(&mut pending).unwrap();
+        assert_eq!(conn.values[&ctl], audition);
+        assert!(pending.is_some());
+        conn.writes = true;
+        conn.restore_interrupted_audition(&mut pending).unwrap();
+        assert_eq!(conn.values[&ctl], ctl.kind().encode(Value::Int(28)));
+        assert!(pending.is_none());
+    }
+
+    #[test]
+    fn preset_commands_refuse_demo_and_read_only_apply_before_storage() {
+        let (tx, rx) = channel();
+        let (reply, result) = channel();
+        tx.send(Cmd::Preset {
+            action: PresetAction::Save { name: "../invalid".into(), host: state::PresetHost::default(), overwrite: false },
+            reply,
+        }).unwrap();
+        tx.send(Cmd::Quit).unwrap();
+        run(&rx, &|_| {}, true);
+        assert!(result.recv().unwrap().unwrap_err().contains("demo mode"));
+
+        let emit = |_| {};
+        let mut conn = Conn::connect(Box::new(crate::demo::DemoDevice::default()), true, &emit).unwrap();
+        conn.demo = false;
+        conn.writes = false;
+        let result = conn.preset(PresetAction::Apply { name: "../invalid".into() }, &HashMap::new()).unwrap();
+        assert!(result.unwrap_err().contains("read-only"));
     }
 
     #[test]
@@ -664,6 +967,20 @@ mod tests {
         conn.write_apf(0, crate::dsp::FilterType::AllPass2, 135.0, false).unwrap();
         conn.read_dsp(0, 1).unwrap();
         assert!(events.borrow().iter().any(|e| matches!(e, Event::DspState { input: 0, slot: 1, band: b } if crate::dsp::apf_phase(b).is_some_and(|p| (p - 135.0).abs() < 1.0))));
+    }
+
+    #[test]
+    fn audition_keeps_the_original_source_in_snapshots_and_restores_on_release() {
+        let dev = Box::new(crate::demo::DemoDevice::default());
+        let mut conn = Conn::connect(dev, true, &|_| {}).unwrap();
+        let ctl = Ctl::MonitorSource;
+        let original = conn.values[&ctl].clone();
+        conn.audition(Some(30)).unwrap();
+        conn.audition(Some(32)).unwrap();
+        assert_eq!(conn.values[&ctl], [32]);
+        assert_eq!(conn.snapshot(false)[&ctl.param()], original);
+        conn.audition(None).unwrap();
+        assert_eq!(conn.values[&ctl], original);
     }
 
     #[test]

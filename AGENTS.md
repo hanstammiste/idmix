@@ -19,6 +19,7 @@ idmix is a desktop control app for Audient iD interfaces on Linux and macOS (Rus
 - `crates/idmix`: GTK app (`main.rs`, pages, `mixer.rs`, `prefs.rs`), stylesheet, bundled font.
 - `platform/linux/`: Linux audio backend, `platform/linux/udev/70-idmix.rules`, installer and desktop entry.
 - `platform/macos/`: CoreAudio backend, app bundle installer and plist. No udev rule is needed.
+- `platform/macos/app/` (native SwiftUI app, build with `sh platform/macos/app/build.sh [--writes]`, installs `~/Applications/idmix-native.app`) and `platform/macos/bridge/` (Rust static library with a C ABI, own cargo workspace; run `cargo test` there too). It replaces the GTK app on macOS once the owner confirms it.
 - Keep shared code in `crates/`; either OS must build without the other OS's platform directory.
 
 On macOS, install the Homebrew packages from `README.md`. If `cargo` isn't on PATH, run

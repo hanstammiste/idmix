@@ -125,6 +125,8 @@ pub enum Ctl {
     MidSide,
     MonoChannel,
     MonitorSource,
+    /// Calibrated monitor level, −128…0 dB. `Reference` engages it.
+    ReferenceLevel,
     Reference,
     /// Which speaker pair the monitor feeds: off = Main, on = ALT.
     AltSpeakers,
@@ -197,6 +199,7 @@ impl Ctl {
             MidSide => p(4, 0, 1),
             MonoChannel => p(4, 0, 18),
             MonitorSource => p(4, 0, 12),
+            ReferenceLevel => p(4, 0, 19),
             Reference => p(4, 0, 20),
             AltSpeakers => p(4, 0, 7),
             OutVolume(o) => p(2, o, 1),
@@ -249,7 +252,7 @@ impl Ctl {
             SgDuration | SgCountdown => Kind::I32,
             SgTarget(_) => Kind::Db,
             ReverbDamping | HpfFreq(_) => Kind::I16,
-            MonitorVolume | DimAmount | OutVolume(_) | Gain(_) | Send { .. } | MixMaster(_) => Kind::Db,
+            MonitorVolume | DimAmount | ReferenceLevel | OutVolume(_) | Gain(_) | Send { .. } | MixMaster(_) => Kind::Db,
             ClockSource | OpticalInMode | FrontMeterSource | MonoChannel | MonitorSource | Route(_) | Impedance(_) => Kind::U8,
             _ => Kind::Bool,
         }
@@ -265,14 +268,14 @@ impl Ctl {
     }
 
     /// Settings idmix saves and restores. Device status is excluded, and so are the listening
-    /// levels (monitor, outputs, headphones) and phantom power: those gate what you hear and
+    /// levels (monitor, reference, outputs, headphones) and phantom power: those gate what you hear and
     /// what a microphone receives, so a sync never changes them. Nor the speaker switch.
     pub fn syncable(self) -> bool {
         use Ctl::*;
         !matches!(
             self,
             SampleRate | ClockSource | DigitalLock | GlobalMuteActive | MonitorVolume | OutVolume(_) | Phantom(_) | TalkbackOn
-                | AltSpeakers
+                | AltSpeakers | ReferenceLevel
                 | SgTrigger | SgStatus | SgArmed(_) | SgResult(_)
         )
     }
@@ -331,6 +334,7 @@ impl Ctl {
                 Ctl::MidSide => "Mid/side",
                 Ctl::MonoChannel => "Mono channel",
                 Ctl::MonitorSource => "Monitor source",
+                Ctl::ReferenceLevel => "Reference level (dB)",
                 Ctl::AltSpeakers => "ALT speakers",
                 Ctl::SgDuration => "Smartgain duration",
                 Ctl::SgCountdown => "Smartgain countdown",
@@ -395,21 +399,21 @@ impl Ctl {
         let mut v = vec![
             SampleRate, ClockSource, DigitalLock, OpticalInMode, FrontMeterSource, GlobalMute,
             GlobalMuteActive, FnAssign, MonitorVolume, VolumeRecall, MonitorMute, Dim, DimAmount, Mono, MidSide,
-            MonoChannel, MonitorSource, Reference, AltSpeakers, ReverbDecay, ReverbDamping, ReverbBlend, TalkbackOn,
+            MonoChannel, MonitorSource, ReferenceLevel, Reference, AltSpeakers, ReverbDecay, ReverbDamping, ReverbBlend, TalkbackOn,
             TalkbackSource, SgDuration, SgCountdown, SgTrigger, SgStatus,
         ];
         v.extend((0..OUTPUTS).flat_map(|o| [OutVolume(o), OutMute(o)]));
         v.extend((0..ROUTE_DESTS).map(Route));
         v.extend((0..MIC_INPUTS).flat_map(|a| {
             [
-                Gain(a), InMute(a), Phantom(a), Impedance(a), Hmx(a), Lift(a), Trim(a), Hpf(a), HpfFreq(a), SgArmed(a), SgTarget(a),
+                Gain(a), Phantom(a), Impedance(a), Hmx(a), Lift(a), Trim(a), Hpf(a), HpfFreq(a), SgArmed(a), SgTarget(a),
                 SgResult(a),
             ]
         }));
         // Processing that every input has, optical included.
         v.extend((0..INPUTS).flat_map(|a| {
             [
-                RecordFx(a), DspOrder(a), CompAttack(a), CompRelease(a), CompThreshold(a), CompRatio(a), CompMix(a),
+                InMute(a), RecordFx(a), DspOrder(a), CompAttack(a), CompRelease(a), CompThreshold(a), CompRatio(a), CompMix(a),
                 CompMakeup(a),
             ]
         }));
@@ -548,7 +552,7 @@ pub fn route_choices(pair: u8) -> &'static [Choice] {
     match pair {
         0 => &[("Main", 39), ("ALT", 41), ("Mix A", 30), ("Mix B", 32), ("Virtual Thru 1+2", 12)],
         1 => &[("Main", 39), ("ALT", 41), ("Mix A", 30), ("Mix B", 32), ("Virtual Thru 3+4", 14)],
-        2 => &[("Main", 43), ("Mix A", 30), ("Mix B", 32), ("Virtual Thru 5+6", 16)],
+        2 => &[("Main", 43), ("Mix A", 30), ("Mix B", 32), ("Virtual Thru 1+2 (Host)", 12), ("Virtual Thru 5+6", 16)],
         _ => &[
             ("Main Mix", 39),
             ("Mix A", 30),
@@ -601,6 +605,25 @@ mod tests {
         assert_eq!(Kind::Db.encode(Value::Real(-0.5 / 256.0)), (-1i16).to_le_bytes()); // half away from zero
         assert_eq!(Kind::Db.decode(&[0x00, 0xec]), Some(Value::Real(-20.0)));
         assert_eq!(Kind::Db.decode(&[0x00]), None);
+    }
+
+    #[test]
+    fn reference_value_is_a_separate_fixed_point_register() {
+        let ctl = Ctl::ReferenceLevel;
+        assert_eq!(ctl.param(), Param::new(4, 0, 19));
+        assert_eq!(ctl.kind().decode(&[0x00, 0xec]), Some(Value::Real(-20.0)));
+        assert_eq!(ctl.kind().encode(Value::Real(-128.0)), [0x00, 0x80]);
+        assert_eq!(ctl.kind().encode(Value::Real(0.0)), [0x00, 0x00]);
+    }
+
+    #[test]
+    fn headphones_offer_host_playback_1_and_2() {
+        let (_, left) = route_choices(2).iter().find(|(label, _)| label.ends_with("(Host)")).unwrap();
+        for (dest, source, expected) in [(4, *left, 12), (5, *left + 1, 13)] {
+            let ctl = Ctl::Route(dest);
+            assert_eq!(ctl.param(), Param::new(2, dest, 0));
+            assert_eq!(ctl.kind().encode(Value::Int(source)), [expected]);
+        }
     }
 
     #[test]

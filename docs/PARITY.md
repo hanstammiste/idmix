@@ -14,8 +14,8 @@ Repository evidence: `AGENTS.md`, `PRODUCT.md`, `docs/ROADMAP.md`, `docs/PROTOCO
 |---|---|---|---|---|
 | Per-parameter stereo links [M] | Stereo pairs link preamp, tone, ORBIT, DSP and sends; individual link icons let each parameter remain independent. | **PARTIAL** — `mixer::set_link` shares fader/mute/send; digital pairs mirror processing as a block. Mic processing stays separate; no parameter-specific link/unlink choices. | L | write |
 | Hardware-consistent analogue mixer mute [M,H] | Muting an analogue Mixer strip pulses the corresponding input button. | **PARTIAL** — strip M only silences send coefficients; separate Pre/FX Input mute uses `Ctl::InMute`. No shared hardware-mute indication/behaviour. Verify intended semantics before changing it. | M | write |
-| Cue-mix audition [N] | Mix A/B Solo auditions that mix at the monitor output, including while its panel is collapsed. | **MISSING** — no bus Solo; `MonitorSource` can manually select A/B but is not a reversible audition action. | S | write |
-| Channel solo in cue mixes [M] | Fader/Pan/Mute/Solo are described for building monitor mixes; bus audition is separately documented. | **PARTIAL** — source-channel Solo exists only in Main (`mixer.rs`); no A/B channel Solo. Docs do not fully specify cue-channel solo scope, so distinguish it from the explicit bus-Solo gap above. | M | write |
+| Cue-mix audition [N] | Mix A/B Solo auditions that mix at the monitor output, including while its panel is collapsed. | **DONE in native macOS** — hold Solo on a Mix A/B master to audition it; release to restore the previous monitor source. GTK has manual monitor source selection only. | — | write |
+| Channel solo in cue mixes [M] | Fader/Pan/Mute/Solo are described for building monitor mixes; bus audition is separately documented. | **PARTIAL** — source-channel Solo exists only in Main (`mixer.rs`); no A/B channel Solo. Docs do not fully specify cue-channel solo scope. | M | write |
 | Independent mono channel names [M] | Double-click each channel name to rename its source. | **DONE** — independent mono names coexist with stereo-pair names in host storage; renamed mic inputs also appear in Smartgain. | — | none |
 | Mixer Sidebar display options [M] | Global Input Settings / DSP / Sends / Faders visibility; collapsible sidebar. | **MISSING** — per-strip Pre/FX panels exist, but no mixer-wide display switches/sidebar. | M | none |
 | Alt-click fader [M] | Return a channel fader to 0 dB. | **INTENTIONALLY OMITTED** — all faders (Main/A/B/reverb sends, mix masters, outputs and monitor) have no double-click reset, avoiding unexpected level jumps. Pan and knob resets remain available. | — | write |
@@ -87,12 +87,12 @@ Repository evidence: `AGENTS.md`, `PRODUCT.md`, `docs/ROADMAP.md`, `docs/PROTOCO
 
 | Feature | Official behaviour | idmix status | Effort | Risk to device |
 |---|---|---|---|---|
-| Mixer preset Save/Open [M] | Named saved configurations, selectable later through application menu. | **PARTIAL** — automatic single per-device `.state/.mixer/.eq` and connect sync are not user-managed presets; no Open/Save or file chooser. Save alone host-only; loading changes audio state. | M | write |
+| Mixer preset Save/Open [M] | Named saved configurations, selectable later through application menu. | **DONE in native macOS** — File menu saves and opens named mixer and EQ presets. Opening requires writes and preserves listening levels, monitor and output mutes, Dim, 48V and speaker selection. A preset cannot switch an output to a different direct playback source. GTK has no preset menu. | — | write |
 | Restore Default [M] | Confirm before restoring default application configuration. | **MISSING** — no reset action/dialog. Must distinguish host/app defaults from forbidden device/standalone reset; do not implement via request 5. | M | write |
 | Detach/redock Mixer [M] | Separate Mixer window; Show Expanded raises it, Close & Dock returns it. | **MISSING** — Console stays in main window. Dedicated monitor/meter windows are listed above. | M | none |
 | Navigation collapse [M] | Mixer/Monitor/Metering navigation collapses to icons. | **MISSING** as that layout — idmix uses Console/Signal map/Device tabs; no collapsible side navigation. Design difference, not an audio-capability blocker. | S | none |
-| Application menu/About [M] | Open, Save, Restore Default, Close, Quit; About shows app version/copyright. | **PARTIAL** — menu provides About (version, licence and unofficial/model disclaimer) and Quit; preset Open/Save and Restore Default remain absent. | S | none |
-| Keyboard shortcuts [M] | macOS Cmd O/S/W/Q, Cmd H and Opt-Cmd-H; Windows Ctrl-H and Alt-Ctrl-H hiding. | **MISSING** — no app accelerators. Use Linux desktop equivalents for Open/Save/Close/Quit; hiding other applications is platform-specific, not required audio parity. Preset recall still needs write gating. | S | none |
+| Application menu/About [M] | Open, Save, Restore Default, Close, Quit; About shows app version/copyright. | **PARTIAL** — native macOS provides About, preset Open/Save and standard window commands. Restore Default remains absent. | S | none |
+| Keyboard shortcuts [M] | macOS Cmd O/S/W/Q, Cmd H and Opt-Cmd-H; Windows Ctrl-H and Alt-Ctrl-H hiding. | **PARTIAL** — native macOS adds Cmd-O and Cmd-S for presets to standard macOS window and app shortcuts. | S | none |
 | Resize/scroll and connected state [M] | Resizable window, horizontal/vertical overflow; hardware/software state synchronised; one device controlled at a time; Mixer opens initially. | **DONE** — Console default, scrolling panels, change queue, session worker and per-device sync. | — | read-only |
 | Smartgain launch location [A] | App-header Smartgain button. | **DONE** — global header SmartGain button opens the overlay from every page. | — | none |
 
@@ -167,7 +167,7 @@ Reset policy: faders never reset on double-click, with or without Alt. Pan and k
 
 Verification boundary: demo UI checks do not verify real host-audio helper failures or hardware behaviour; demo must not reach PipeWire, ALSA or the device.
 
-Alt-click reset, FN actions, scene/preset load and mix audition may be small but are **not no-write operations**. Host-only preset Save could ship separately, but full preset Open/Save needs safe application of writes.
+Alt-click reset, FN actions, scene/preset load and mix audition may be small but are **not no-write operations**. Preset Save only writes a file; preset recall uses the same device-write gate as reconnect sync.
 
 ## Needs device writes
 

@@ -2,25 +2,9 @@ use super::*;
 use super::graph::{GRAPH_FS, freq_of, text, x_of};
 
 impl Eq {
-    pub(super) fn phase_kind(&self, input: usize) -> FilterType {
-        match (self.phase_on[input].get(), self.phase[input].get().1) {
-            (false, _) => FilterType::Bypass,
-            (true, false) => FilterType::AllPass1,
-            (true, true) => FilterType::AllPass2,
-        }
-    }
-
-    pub(super) fn upload_phase(&self, input: usize) {
-        let _ = self.tx.send(Cmd::Apf {
-            input: input as u8, kind: self.phase_kind(input), phase: self.phase[input].get().0,
-            polarity: self.polarity[input].get(),
-        });
-    }
-
-    pub(super) fn phase_changed(&self, input: usize) {
+    fn phase_changed(&self, input: usize) {
+        self.host.phase_changed(input);
         self.refresh();
-        self.upload_phase(input);
-        self.save();
     }
 
     pub(super) fn phase_editor(self: &Rc<Self>, input: usize, panel: &gtk::Box) -> PhaseEditor {
