@@ -12,5 +12,7 @@
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>idmix reads the selected iD2 inputs while an analysis tab is visible. Audio is never recorded, stored or sent.</string>
 </dict>
 </plist>

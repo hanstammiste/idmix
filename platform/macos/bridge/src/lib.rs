@@ -12,6 +12,8 @@ use idmix_core::state::PresetHost;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
+mod analysis;
+
 type Callback = extern "C" fn(*const u8, usize);
 type Result<T, E = String> = std::result::Result<T, E>;
 type Reply = Result<PresetEvent>;

@@ -28,11 +28,9 @@ import SwiftUI
 
         Window("Output Meters", id: "output-meters") {
             DetachedMeters(model: model)
-                .frame(minWidth: 300, minHeight: 240)
-                .background { DesktopBackdrop(wantsMeters: true, detached: true).ignoresSafeArea() }
                 .defaultAppStorage(model.defaults)
         }
-        .defaultSize(width: 350, height: 300)
+        .defaultSize(width: 380, height: 330)
         .defaultLaunchBehavior(.suppressed)
         .windowResizability(.contentMinSize)
     }
@@ -269,14 +267,16 @@ private struct SyncSheet: View {
     }
 }
 
-private struct DesktopBackdrop: NSViewRepresentable {
+struct DesktopBackdrop: NSViewRepresentable {
     let wantsMeters: Bool
     var detached = false
+    var reportVisibility: ((Bool) -> Void)? = nil
 
     func makeNSView(context: Context) -> BackdropView {
         let view = BackdropView()
         view.detached = detached
         view.wantsMeters = wantsMeters
+        view.reportVisibility = reportVisibility
         view.material = .underWindowBackground
         view.blendingMode = .behindWindow
         view.state = .active
@@ -285,6 +285,7 @@ private struct DesktopBackdrop: NSViewRepresentable {
 
     func updateNSView(_ view: BackdropView, context: Context) {
         view.wantsMeters = wantsMeters
+        view.reportVisibility = reportVisibility
         view.visibilityChanged()
     }
 
@@ -295,7 +296,9 @@ private struct DesktopBackdrop: NSViewRepresentable {
     final class BackdropView: NSVisualEffectView {
         var wantsMeters = true
         var detached = false
+        var reportVisibility: ((Bool) -> Void)?
         private var placed = false
+        private var lastVisibility = false
 
         override func viewWillMove(toWindow window: NSWindow?) {
             NotificationCenter.default.removeObserver(self)
@@ -327,11 +330,20 @@ private struct DesktopBackdrop: NSViewRepresentable {
         }
 
         @objc func visibilityChanged() {
-            let visible = window?.occlusionState.contains(.visible) == true && window?.isMiniaturized == false
-            IDMixModel.shared.showMeters(visible && wantsMeters, detached: detached)
+            setWindowVisible(window?.occlusionState.contains(.visible) == true && window?.isMiniaturized == false)
         }
 
-        @objc private func windowClosing() { IDMixModel.shared.showMeters(false, detached: detached) }
+        private func setWindowVisible(_ visible: Bool) {
+            IDMixModel.shared.showMeters(visible && wantsMeters, detached: detached)
+            if let reportVisibility, lastVisibility != visible {
+                lastVisibility = visible
+                Task { @MainActor in
+                    if lastVisibility == visible { reportVisibility(visible) }
+                }
+            }
+        }
+
+        @objc private func windowClosing() { setWindowVisible(false) }
         @objc private func endAudition() { if !detached { IDMixModel.shared.audition(nil) } }
     }
 }

@@ -59,7 +59,8 @@ xcrun swiftc -O -whole-module-optimization -warnings-as-errors -parse-as-library
     -file-prefix-map "$root=/idmix" \
     -target "$(uname -m)-apple-macos26.0" -import-objc-header ../bridge/idmix.h \
     ./*.swift "$rust_target/release/libidmix_native_bridge.a" \
-    -framework IOKit -framework CoreAudio -framework CoreFoundation -framework Security \
+    -framework IOKit -framework CoreAudio -framework AudioToolbox -framework AVFoundation -framework CoreFoundation -framework Security \
+    -framework Metal -framework MetalKit \
     -o "$contents/MacOS/idmix"
 mkdir -p "$contents/Resources" "$stage/idmix.iconset"
 install -m644 "$root/LICENSE" "$contents/Resources/LICENSE"

@@ -1,5 +1,6 @@
 //! Device access for Audient iD MK3 interfaces.
 
+pub mod analysis;
 pub mod controls;
 pub mod demo;
 pub mod dsp;
