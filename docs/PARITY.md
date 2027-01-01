@@ -1,17 +1,26 @@
 # iD2 MK3 feature parity
 
-The native macOS app is the priority. Linux GTK receives fixes, but does not have to match the native app feature for feature. The [README](../README.md) and [LINUX.md](LINUX.md) list the available controls. Implemented does not mean hardware-verified; see the [roadmap](ROADMAP.md) for pending checks.
+The macOS and Linux apps aim for feature parity while fitting their own desktops. The [README](../README.md) and [LINUX.md](LINUX.md) list available controls. Implemented does not mean hardware-verified; see the [roadmap](ROADMAP.md) for pending checks.
+
+## macOS and Linux coverage
+
+| Area | Workflows on both platforms |
+|---|---|
+| Session | Read-only by default, opt-in writes, isolated demo, reconnect comparison with restore/keep/skip choices, device info and update checks. |
+| Mixing | Main, Mix A/B and reverb sends; levels, pan, channel mute, Main solo, stereo links, custom names, mix masters and hold-to-audition A/B. |
+| Presets | Named mixer Save/Open and overwrite confirmation. Recall preserves listening levels, monitor/output mutes, Dim, 48V and speaker selection and does not newly route a physical output directly from Host playback. |
+| Monitoring and routing | Dim amount, mono and mid/side, talkback source, ALT speakers, reference level adjustment and engagement, separate physical output L/R, direct Host 1+2 to headphones, and paired Loopback routing. |
+| Meters and signal map | Detachable output meters, monitor peak readout, selectable 12-second level history, meter thresholds and colours, and a signal map that opens the corresponding Console control. |
+| Input processing | Gain and trim, hold-to-enable 48V, HMX/LIFT and impedance, HPF, polarity and variable phase, visual EQ, compressor, FX order and Record FX. |
+| SmartGain | Input selection, target and timing, start/stop, run and result display and undo. |
+| Device and app settings | Optical mode, sample rate, clock source, FN assignment, front-panel meter and volume recall, light/dark/system appearance and navigation labels. |
 
 ## Platform differences
 
-| Workflow | Native macOS | Linux GTK |
-|---|---|---|
-| Mixer presets | File menu Save/Open; recall preserves listening levels, monitor/output mutes, Dim, 48V and speaker selection. | No preset menu. |
-| Mix A/B audition | Hold Solo on the mix master to audition the mix, release to restore. | Manual monitor source selection. |
-| Reference level | Adjustable monitor reference level and engagement. | Engagement only. |
-| Output routing | Separate L/R routing and direct Host 1+2 for headphones. | Stereo-pair routing; a more limited choice of direct sources. |
-| Fader input | Option-scroll for fine adjustment; no click-to-jump or wheel preference. | Preferences for click-to-jump, wheel targets, hold key and step size. |
-| Sample rate and clock | CoreAudio. | PipeWire and ALSA, respectively. |
+- **Analysis:** idlyser, Vector Scope and Spectroscope are still macOS-only. The ordinary output meters and level history are available on Linux.
+- **Interaction and appearance:** Fine adjustment is Option-scroll on macOS and Alt-scroll on Linux. GTK also has click-to-jump and wheel preferences. Native window chrome, desktop glass and the look of the monitor level control are platform-specific.
+- **Sample rate and clock:** macOS uses CoreAudio; Linux uses PipeWire and ALSA.
+- **Demo presets:** Linux lets you try Save and Open in memory. They disappear when the demo closes and do not read or write your presets.
 
 ## Open gaps with Audient iD Control
 

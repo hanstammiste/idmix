@@ -1,6 +1,6 @@
 # Maintainer guide
 
-idmix controls the Audient iD2 MK3. SwiftUI is the primary macOS app; GTK4/libadwaita is the Linux app. Keep Linux working and fix regressions; new Mac features need not be ported to Linux. Both apps use `crates/idmix-core` for device access, session safety, mixer/EQ and state.
+idmix controls the Audient iD2 MK3. Keep the SwiftUI macOS and GTK4/libadwaita Linux apps at feature parity while retaining their native designs. Both use `crates/idmix-core` for device access, session safety, mixer/EQ and state.
 
 - Planning and open issues: `docs/ROADMAP.md`; feature gaps: `docs/PARITY.md`.
 - Keep these notes and the roadmap current; they are the project's memory. `scripts/shell/` is sourced by the maintainer's shell setup: do not delete it.

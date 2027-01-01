@@ -2,7 +2,7 @@
 
 ## Where things stand
 
-The native Mac app is the main app and is published. Linux keeps the GTK app with its original design. Both have Check for Updates.
+The native Mac app is published. Linux keeps its GTK design and aims for feature parity with macOS. Both have Check for Updates.
 
 idlyser measures momentary, short-term, and integrated loudness in LUFS, plus true peak per channel in dBTP. Reset clears integrated loudness and the true-peak maxima.
 
@@ -10,7 +10,7 @@ idlyser measures momentary, short-term, and integrated loudness in LUFS, plus tr
 
 - **Monitor knob lights (macOS):** make the lit slits behave like the real iD2's.
 - **macOS (primary):** Verify native menus, appearance, fader gestures and keyboard controls in demo. With permission, verify preset recall, Mix A/B audition, Reference Level, direct output routing, sample rate and clock switching on hardware.
-- **Linux (maintenance):** Build and run the GTK app on Linux; fix build and runtime regressions. Check fractional scaling and pointer interactions using demo. No new GTK design pass is planned.
+- **Linux analysis parity:** Port idlyser, Vector Scope and Spectroscope. Use the existing shared analysis logic, with Linux system audio capture and the same no-recording behavior. Check fractional scaling and pointer interactions in demo.
 - **Shared device work:** Find a safe readback for the initial SMART arming state. Verify adjustable HPF and visual EQ changes on hardware. Check whether analogue mixer mute should also update the hardware input mute.
 
 ## Protocol questions
@@ -20,7 +20,7 @@ idlyser measures momentary, short-term, and integrated loudness in LUFS, plus tr
 
 ## Parked
 
-- **Linux redesign to match the Mac app** (layout, vertical output faders, knobs, fader caps, coloured keys, and the features Linux lacks: see the README). Not done by choice; revisit only if the maintainer asks. Real glass is not possible in GTK.
+- **Linux redesign to match the Mac app:** The GTK app should share features, not the SwiftUI layout, knobs or desktop glass.
 - Check for Updates reports any newer commit, including docs-only ones. Compare app paths or releases if that becomes annoying.
 - Manual monitor correction and RoomTune. Measurement would require a calibrated mic, permission to emit test signals, and safeguards for restoring levels and muting.
 - Support for devices other than the iD2 MK3. Other models are untested.

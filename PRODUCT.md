@@ -4,7 +4,7 @@
 
 ## Platform
 
-The primary app is native SwiftUI on macOS. Linux has a GTK 4/libadwaita app that gets fixes but may lag on features. Both use a shared Rust core.
+macOS uses SwiftUI; Linux uses GTK 4/libadwaita. Both use a shared Rust core and aim for feature parity without matching layouts or styling.
 
 ## Users
 

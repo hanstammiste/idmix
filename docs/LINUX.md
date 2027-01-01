@@ -1,6 +1,6 @@
 # idmix for Linux
 
-A GTK 4 app with the core controls of idmix. The [macOS app](../README.md) is the fuller version.
+The GTK 4 version of idmix. For workflows that differ from the [macOS app](../README.md), see [feature parity](PARITY.md).
 
 ## Download
 
@@ -30,11 +30,13 @@ Read-only and demo behaviour match the Mac app; `~/.local/bin/idmix --demo` open
 
 ## Features
 
-- Main, Mix A and Mix B, with channel faders, pan, stereo linking and Comfort Reverb sends.
-- Monitor and headphone control, speaker and loopback routing, talkback and a separate output meters window.
+- Main, Mix A and Mix B with faders, pan, stereo linking and Comfort Reverb sends. Hold **Solo A** or **Solo B** in **Outputs** to audition that mix on the monitors; release to restore the previous source.
+- **Save Mixer Preset** and **Open Mixer Preset** in the application menu (**Ctrl+S** and **Ctrl+O**). Demo presets are temporary and do not touch your saved files.
+- Monitor and headphone levels, adjustable reference level, talkback, and ALT speakers. Route the left and right sides of each physical output separately or together, including direct Host 1+2 playback to headphones. Loopback routes as a pair.
+- Detachable output meters, monitor peak readout, 12-second level history and an interactive Signal map. The three macOS analysis tools are not yet available.
 - Mic gain, hold-to-enable 48V, tone controls and SmartGain; compressor and visual four-band EQ for analogue and optical inputs.
-- Optical mode, FN assignment, sample rate and clock source.
-- Configurable fader click and mouse-wheel behaviour.
+- Optical mode, FN assignment, sample rate and clock source. Settings also has light, dark and system appearance and a navigation-label option.
+- Hold **Alt** while scrolling, or use the arrow keys on a focused fader, for fine steps. Click-to-jump and regular wheel behaviour remain configurable.
 
 ## Screenshots
 
