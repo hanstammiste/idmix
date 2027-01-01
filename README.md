@@ -61,8 +61,6 @@ The analysis tools read the iD2’s Loopback (inputs 11–12) or Mic (1–2) inp
 
 The macOS app in demo mode, with a built-in test signal.
 
-![Mixer in light mode](docs/screenshots/macos-console-light.png)
-
 ![idlyser: spectrum, vector scope, levels and loudness](docs/screenshots/macos-idlyser.png)
 
 ![Spectroscope](docs/screenshots/macos-spectroscope.png)
@@ -70,6 +68,10 @@ The macOS app in demo mode, with a built-in test signal.
 ![Vector Scope](docs/screenshots/macos-vector-scope.png)
 
 ![Compressor panel on a mic input](docs/screenshots/macos-compressor.png)
+
+There is also a light mode, for those who like to mix in direct sunlight.
+
+![Mixer in light mode](docs/screenshots/macos-console-light.png)
 
 ## License and credits
 
