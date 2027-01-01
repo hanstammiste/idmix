@@ -218,8 +218,8 @@ impl Ui {
                 if let Some(c) = self.status.child() {
                     c.set_visible(true);
                 }
-                let hint = if why.contains("ermission") {
-                    "\n\nInstall the udev rule from the idmix repository (udev/70-idmix.rules)."
+                let hint = if cfg!(target_os = "linux") && why.contains("ermission") {
+                    "\n\nInstall the udev rule from the idmix repository (platform/linux/udev/70-idmix.rules)."
                 } else if why.contains("fault") || why.contains("timed out") {
                     "\n\nThe iD2 isn't answering. If it's connected through a monitor or USB hub, that hub may have \
                      gone to sleep: wake the display, or use a USB port on the computer. Replugging the iD2 also helps."

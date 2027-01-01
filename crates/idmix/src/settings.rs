@@ -81,7 +81,12 @@ pub(crate) fn settings_page(ui: &Rc<Ui>) -> adw::PreferencesPage {
     let button = ui.serial_reveal.clone();
     p.connect_unmap(move |_| button.set_active(false));
     g.add(&ui.firmware);
-    combo(ui, &g, "Sample rate (via PipeWire, briefly interrupts audio)", Ctl::SampleRate, controls::SAMPLE_RATES);
+    let sample_rate = if cfg!(target_os = "macos") {
+        "Sample rate (via Core Audio, briefly interrupts audio)"
+    } else {
+        "Sample rate (via PipeWire, briefly interrupts audio)"
+    };
+    combo(ui, &g, sample_rate, Ctl::SampleRate, controls::SAMPLE_RATES);
     combo(ui, &g, "Clock source", Ctl::ClockSource, controls::CLOCK_SOURCES);
     info(ui, &g, "Optical clock", Ctl::DigitalLock, |v| if v.as_bool() { "Locked" } else { "No signal" }.to_owned());
     info(ui, &g, "Muted (volume knob press)", Ctl::GlobalMuteActive, |v| if v.as_bool() { "Yes" } else { "No" }.to_owned());
@@ -92,9 +97,11 @@ pub(crate) fn settings_page(ui: &Rc<Ui>) -> adw::PreferencesPage {
     switch(ui, &g, "Volume knob press mutes", Ctl::GlobalMute);
     meter_settings(ui, &p);
     let g = group(&p, "Faders and knobs");
+    let key = crate::widgets::OPTION_KEY;
+    let desktop_hint = if cfg!(target_os = "macos") { "" } else { " If your desktop reserves Alt+mouse, it takes priority." };
     g.add(&adw::ActionRow::builder()
         .title("Reset pan or a knob")
-        .subtitle("Double-click or Alt+double-click and release without dragging: pan returns to centre, knobs to their default. Alt-drag changes nothing. If your desktop reserves Alt+mouse, it takes priority. All faders, including sends and mix masters, have no reset.")
+        .subtitle(format!("Double-click or {key}+double-click and release without dragging: pan returns to centre, knobs to their default. {key}-drag changes nothing.{desktop_hint} All faders, including sends and mix masters, have no reset."))
         .build());
     let jump = adw::SwitchRow::builder()
         .title("Click on a fader or pan jumps to that value")
@@ -123,7 +130,7 @@ pub(crate) fn settings_page(ui: &Rc<Ui>) -> adw::PreferencesPage {
         .build();
     let modifier = adw::ComboRow::builder()
         .title("Hold key")
-        .model(&gtk::StringList::new(&["Ctrl", "Shift", "Alt", "Super"]))
+        .model(&gtk::StringList::new(&["Ctrl", "Shift", key, if cfg!(target_os = "macos") { "Command" } else { "Super" }]))
         .selected(wheel_prefs.key)
         .sensitive(wheel_prefs.require_key)
         .build();

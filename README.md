@@ -1,8 +1,8 @@
 # idmix
 
-A Linux control panel for the Audient iD2 MK3 USB audio interface.
+A control panel for the Audient iD2 MK3 USB audio interface on Linux and macOS.
 
-Audio already works on Linux, because the iD2 is class compliant. idmix adds the settings that otherwise need Audient's Windows or macOS software: monitor control, output routing (for example, what the headphones play), loopback source, preamp settings, optical mode and the FN button. It runs alongside your audio without interrupting it, and it needs no kernel module.
+Audio already works on both platforms because the iD2 is class compliant. idmix adds controls for monitoring, output routing (for example, what the headphones play), loopback, preamps, optical mode and the FN button. It works alongside the system audio driver and needs no kernel module.
 
 > **Status: early.** Every control is decoded, but not every one has been checked on hardware yet.
 > idmix is unofficial and not affiliated with or endorsed by Audient. "Audient" and "iD" are trademarks of Audient Ltd.
@@ -17,19 +17,37 @@ Other MK3 models (iD1, iD2 Plus, iD4 Plus, iD8 Plus) use the same protocol but d
 
 ## Install
 
-Build dependencies: Rust (stable), GTK 4 and libadwaita development files.
+Run the commands below from the idmix folder. You can delete `platform/linux/` on macOS, or `platform/macos/` on Linux, and still build.
+
+### macOS
 
 ```sh
-cargo build --release
-sudo install -m644 udev/70-idmix.rules /etc/udev/rules.d/
-sudo udevadm control --reload-rules
-sudo udevadm trigger --action=change --subsystem-match=usb --attr-match=idVendor=2708
-./target/release/idmix
+brew install rustup gtk4 libadwaita pkgconf librsvg
+"$(brew --prefix rustup)/bin/rustup" default stable
+sh platform/macos/install.sh
 ```
 
-To get an app-menu entry and `idmix` in `~/.local/bin`, run `scripts/install-local.sh` (add `--writes` to launch with changes sent to the device).
+Open **idmix** from Spotlight or your home folder's `Applications` folder. No USB permission rule is needed.
+This is a local install: keep the Homebrew libraries installed. USB reads work with Apple's audio
+driver. Most controls, and sample rate and clock source changes, haven't been tried on macOS yet.
 
-The udev rule gives the logged-in user access to the iD2's USB device node. Nothing else is needed.
+### Linux
+
+Install Rust (stable) and the GTK 4 and libadwaita development packages, then run:
+
+```sh
+sudo install -m644 platform/linux/udev/70-idmix.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+sudo udevadm trigger --action=change --subsystem-match=usb --attr-match=idVendor=2708
+sh platform/linux/install.sh
+```
+
+The rule lets your user access the iD2. The script installs an app-menu entry and `~/.local/bin/idmix`.
+
+Both installers launch idmix **read-only** by default. To allow changes, rerun your installer with
+`--writes`. Quit any running copy before relaunching. On macOS, idmix sets the sample rate and
+clock source through CoreAudio. On Linux, it uses PipeWire for the sample rate and ALSA for the
+clock source.
 
 ### Try it without an iD2
 
@@ -38,7 +56,7 @@ The udev rule gives the logged-in user access to the iD2's USB device node. Noth
 ```
 
 Demo mode runs against a simulated iD2 in memory: every control works and the meters move, but
-nothing is sent to any hardware, PipeWire or ALSA, and nothing is saved. Without a connected
+nothing is sent to the device or the system audio stack, and nothing is saved. Without a connected
 iD2, idmix also offers a "Try the demo" button.
 
 ## Screenshots
@@ -59,13 +77,8 @@ The simulated demo device, in the dark theme. No real device or personal setting
 
 ## What it does not do (yet)
 
-- Mixer (cue mixes, pan, sends) and reverb
-- Input EQ, compressor, HPF, SmartGain
 - RoomTune / monitor correction
-- Changing the sample rate or clock source. Your audio server (PipeWire/JACK) controls the sample rate.
 - Firmware updates. Use Audient's software for those.
-
-idmix starts **read-only**: it reads the device but sends no changes. Set `IDMIX_ENABLE_WRITES=1` to allow changes once you trust it.
 
 ## How it works
 

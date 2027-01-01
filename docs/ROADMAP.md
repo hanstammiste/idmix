@@ -4,6 +4,8 @@
 - Vendor control transport (no kernel module, no audio interruption), change queue, meters.
 - GTK4 panel: monitor, output routing (incl. headphone source), loopback, mic preamps, device info.
 - Read-only by default (`IDMIX_ENABLE_WRITES=1` enables writes).
+- Linux and macOS install scripts. On macOS, USB reads work with Apple's audio driver;
+  sample rate and clock source are set through CoreAudio.
 - Hardware-verified on an iD2 MK3: reads of all panel controls; writes + restore of
   meter source, monitor mute, dim amount (dB encoding), headphone routing; mixer coefficient
   and master readback.
@@ -40,6 +42,8 @@
 9. **Packaging**: README screenshots, AUR package, then Flathub. (Published: github.com/hanstammiste/idmix; the full dev history stays on the local branch `history-private`.)
 
 ## Next session
+- On macOS, verify audible controls, sample rate changes and clock switching with the owner (USB writes work: one same-value write).
+- Build and start the app on Linux: the GUI has not been compiled there since the macOS port (only idmix-core was cross-checked).
 - Parity quick win 6 is complete: Trim is always shown in Pre and a tooltip explains Gain, Trim and headroom. Pan and knobs reset with Alt+double-click on release; Alt-drag changes nothing and desktop bindings take priority. All faders (sends, masters, outputs, monitor) have no reset because they have no established safe default.
 - SmartGain's initial hardware SMART arming state still needs a safe readback mapping; named selection, bulk selection and result counts are implemented.
 - Parity with the vendor app is tracked in `docs/PARITY.md` (feature table, quick wins, what needs device writes).

@@ -31,7 +31,8 @@ pub enum Error {
     ShortMeterRead,
     #[error("no supported Audient device found")]
     NotFound,
-    #[error("cannot open the device (is the udev rule installed?): {0}")]
+    #[cfg_attr(target_os = "linux", error("cannot open the device (is the udev rule installed?): {0}"))]
+    #[cfg_attr(not(target_os = "linux"), error("cannot open the device: {0}"))]
     Open(#[from] nusb::Error),
     #[error("USB transfer failed: {0}")]
     Transfer(#[from] nusb::transfer::TransferError),

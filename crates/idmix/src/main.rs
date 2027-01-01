@@ -137,7 +137,7 @@ fn build(app: &adw::Application) {
         }
     });
 
-    let header = chrome::header(app, &ui, &stack, &switcher);
+    let header = chrome::header(&ui, &stack, &switcher);
     let view = adw::ToolbarView::new();
     view.add_top_bar(&header);
     ui.banner.set_revealed(!session::writes_enabled());
@@ -175,6 +175,8 @@ fn build(app: &adw::Application) {
         .build();
     // Added, not set: setting css-classes would drop GTK's own window classes (background).
     window.add_css_class("idmix");
+    #[cfg(target_os = "macos")]
+    chrome::macos_close_shortcut(&window);
     window.present();
 
     glib::spawn_future_local(async move {
@@ -190,6 +192,16 @@ fn main() -> glib::ExitCode {
     // The simulated device runs as its own copy, next to the real app or another demo.
     let flags = if std::env::args().any(|a| a == "--demo") { gtk::gio::ApplicationFlags::NON_UNIQUE } else { gtk::gio::ApplicationFlags::default() };
     let app = adw::Application::builder().application_id(APP_ID).flags(flags).build();
+    let quit = gtk::gio::SimpleAction::new("quit", None);
+    let weak = app.downgrade();
+    quit.connect_activate(move |_, _| {
+        if let Some(app) = weak.upgrade() {
+            app.quit();
+        }
+    });
+    app.add_action(&quit);
+    #[cfg(target_os = "macos")]
+    app.set_accels_for_action("app.quit", &["<Meta>q"]);
     app.connect_activate(|app| {
         if let Some(window) = app.active_window() {
             window.present();

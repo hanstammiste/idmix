@@ -1,11 +1,11 @@
 # Maintainer guide (for humans and AI coding assistants)
 
-idmix is a native Linux control app for Audient iD interfaces (Rust core + GTK4/libadwaita, GPL-3.0-or-later). It is maintained mainly by AI coding sessions for a non-developer owner. Read this file, then `docs/ROADMAP.md`; read `PRODUCT.md` (users, design principles) and `docs/PROTOCOL.md` (wire protocol) only when a task needs them. Keep this file and the roadmap up to date: they are the project's memory.
+idmix is a desktop control app for Audient iD interfaces on Linux and macOS (Rust core + GTK4/libadwaita, GPL-3.0-or-later). It is maintained mainly by AI coding sessions for a non-developer owner. Read this file, then `docs/ROADMAP.md`; read `PRODUCT.md` (users, design principles) and `docs/PROTOCOL.md` (wire protocol) only when a task needs them. Keep this file and the roadmap up to date: they are the project's memory.
 
 ## Hard rules
 
 1. **Never risk bricking the device.** Never send request 5 commands (save/load boot state, reset, erase, reboot) or anything DFU/firmware. Reads are always fine.
-2. **Writes only through idmix or `examples/probe`**, and the app is read-only unless `IDMIX_ENABLE_WRITES=1`. `--demo` runs a simulated device and must never reach the hardware, PipeWire, ALSA or the user's saved files.
+2. **Writes only through idmix or `examples/probe`**, and the app is read-only unless `IDMIX_ENABLE_WRITES=1`. `--demo` runs a simulated device and must never reach the hardware, the system audio stack or the user's saved files.
 3. **No Audient material in the repo:** no binaries, decompiled code or icons. The name must not imply official status. Reverse-engineering notes stay private, outside the repo.
 4. **No personal data in the repo**, files or commit messages: no device serial, firmware version, email or details of the owner's desk setup. Commits use author `Hans Tammiste <20820802+hanstammiste@users.noreply.github.com>` (set in the repo's local git config). Contributors are named by GitHub username (owner `hanstammiste`).
 5. **Only the iD2 MK3 is tested.** Other models (iD1, iD2+, iD4, iD8) are untested; say so wherever they are mentioned.
@@ -17,7 +17,13 @@ idmix is a native Linux control app for Audient iD interfaces (Rust core + GTK4/
 
 - `crates/idmix-core`: USB transport (`usb.rs`), control table (`controls.rs`), device worker (`session.rs`), saved state (`state.rs`), filter maths (`dsp.rs`), `examples/probe.rs` (`get` / `set` / `meters` / `changes`).
 - `crates/idmix`: GTK app (`main.rs`, pages, `mixer.rs`, `prefs.rs`), stylesheet, bundled font.
-- `udev/70-idmix.rules`, `docs/PROTOCOL.md`, `docs/ROADMAP.md`, `PRODUCT.md`.
+- `platform/linux/`: Linux audio backend, `platform/linux/udev/70-idmix.rules`, installer and desktop entry.
+- `platform/macos/`: CoreAudio backend, app bundle installer and plist. No udev rule is needed.
+- Keep shared code in `crates/`; either OS must build without the other OS's platform directory.
+
+On macOS, install the Homebrew packages from `README.md`. If `cargo` isn't on PATH, run
+`export PATH="$(brew --prefix rustup)/bin:$PATH"`. Build with `cargo build`, or install the
+read-only app bundle with `sh platform/macos/install.sh`.
 
 ## Testing the UI
 

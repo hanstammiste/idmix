@@ -5,6 +5,7 @@ Independent description, written for interoperability. It is based on observing 
 ## Transport
 
 All control traffic uses vendor-type control transfers on endpoint 0. The recipient is *interface*, and the interface number is the AudioControl interface (0). Linux usbfs allows vendor requests without claiming the interface, so control works while `snd-usb-audio` streams audio.
+On macOS, vendor control transfers work alongside Apple's audio driver (verified: reads, and one same-value write).
 
 | Operation | bmRequestType | bRequest | wValue | wIndex | Data |
 |---|---|---|---|---|---|

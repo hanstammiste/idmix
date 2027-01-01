@@ -116,7 +116,7 @@ fn fader(max: f64) -> gtk::Scale {
     s.set_size_request(-1, 96);
     s.set_vexpand(true);
     crate::taper::marks(&s, max);
-    s.set_tooltip_text(Some("Drag to adjust · Wheel follows fader settings · No double-click reset · Alt-drag never changes the level"));
+    s.set_tooltip_text(Some(&format!("Drag to adjust · Wheel follows fader settings · No double-click reset · {}-drag never changes the level", crate::widgets::OPTION_KEY)));
     crate::wheel::attach(&s, crate::wheel::Kind::Mix, FLOOR_DB, max,
         move |p| crate::taper::db(p, max), move |db| crate::taper::pos(db, max));
     s
