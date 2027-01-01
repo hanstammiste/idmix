@@ -138,8 +138,12 @@ struct AnalysisOverview: View {
             VStack(spacing: 8) {
                 AnalysisBarPlot(presentation: presentation, ticker: ticker, rate: session.rate)
                 HStack(alignment: .top, spacing: 8) {
-                    AnalysisVectorPlot(presentation: presentation, settings: AnalysisSettings(), ticker: ticker)
-                        .frame(width: row, height: row)
+                    // The stereo meter belongs under the scope it describes.
+                    VStack(spacing: 5) {
+                        AnalysisVectorPlot(presentation: presentation, settings: AnalysisSettings(), ticker: ticker)
+                        AnalysisPhaseMeter(presentation: presentation, correlation: levels.correlation, ticker: ticker)
+                    }
+                    .frame(width: row - 39)
                     AnalysisBarPlot(presentation: presentation, ticker: ticker, rate: nil)
                     VStack(spacing: Self.numberSpacing * scale) {
                         HStack(spacing: 5) { number("Peak L", levels.peak_hold.0, scale: scale); number("Peak R", levels.peak_hold.1, scale: scale) }
@@ -150,7 +154,6 @@ struct AnalysisOverview: View {
                         .frame(height: Self.truePeakRow * scale)
                         HStack(spacing: 5) { number("RMS L", levels.rms.0, scale: scale); number("RMS R", levels.rms.1, scale: scale) }
                         number("Stereo correlation", levels.correlation, digits: 3, unit: "", scale: scale)
-                        AnalysisPhaseMeter(presentation: presentation, correlation: levels.correlation, ticker: ticker)
                         Spacer(minLength: 0)
                         HStack {
                             Text("Loudness (LUFS)").font(.system(size: 10 * scale)).foregroundStyle(.secondary)
@@ -178,7 +181,7 @@ struct AnalysisOverview: View {
     static let minimumWindowHeight: CGFloat = 600 + truePeakRow + numberSpacing
     /// Height the number column needs, and the narrowest the level bars may be.
     private static let row: CGFloat = 280 + truePeakRow + numberSpacing
-    private static let column: CGFloat = 286
+    private static let column: CGFloat = 247
     private static let bars: CGFloat = 130
     private static let side: CGFloat = 200
 
