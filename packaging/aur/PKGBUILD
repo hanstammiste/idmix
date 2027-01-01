@@ -1,6 +1,6 @@
 # Maintainer: hanstammiste
 pkgname=idmix
-pkgver=0.2.1
+pkgver=0.3.0
 pkgrel=1
 pkgdesc='Unofficial control panel for the Audient iD2 MK3'
 arch=('x86_64')
@@ -10,7 +10,7 @@ depends=('gtk4' 'libadwaita' 'fontconfig' 'curl' 'libpipewire')
 makedepends=('cargo')
 optdepends=('pipewire: live analysis and sample rate changes' 'alsa-utils: clock source changes')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('e52b7a929952d762a756faa13897902a7bb4016d9bba00510552beb8922f4330')
+sha256sums=('39db8fe98a7eb7c7ab97330d003b9d247fea83a01c73356b0fd0508028c7d258')
 options=('!lto')
 
 prepare() {
