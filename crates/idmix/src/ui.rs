@@ -312,7 +312,11 @@ impl Ui {
                 }
                 self.updating.set(false);
             }
-            Event::Meters { inputs, mixes, outputs } => {
+            Event::Meters { inputs, mixes, mut outputs } => {
+                let alt = alt_meters(self.values.borrow().get(&Ctl::Route(2)).map(|v| v.as_int()), &outputs, &mixes);
+                if let Some(alt) = alt {
+                    outputs[2..4].copy_from_slice(&alt);
+                }
                 self.level_history.sample(&mixes, &outputs);
                 *self.input_levels.borrow_mut() = inputs;
                 for (_, g) in self.comp_graphs.borrow().iter().filter(|(_, g)| g.is_mapped()) {
@@ -325,6 +329,9 @@ impl Ui {
                         MeterGroup::Outputs => &outputs,
                     };
                     let db = src.get(*first..=*last).and_then(|s| s.iter().copied().reduce(f64::max));
+                    if matches!(group, MeterGroup::Outputs) && (2..4).contains(first) {
+                        bar.area.set_visible(alt.is_some());
+                    }
                     bar.set_db(db);
                 }
             }
@@ -518,3 +525,31 @@ mod tests {
     }
 }
 
+
+/// The iD2's ALT meter slots repeat Main whatever ALT plays (seen on hardware), so take them from
+/// ALT's source. None for sources with no known meter: the ALT monitor bus and Virtual Thru.
+fn alt_meters(route: Option<i32>, outputs: &[f64], mixes: &[f64]) -> Option<[f64; 2]> {
+    let (bus, first) = match route? {
+        39 => (outputs, 0),
+        30 => (mixes, 2),
+        32 => (mixes, 4),
+        _ => return None,
+    };
+    Some([*bus.get(first)?, *bus.get(first + 1)?])
+}
+
+#[cfg(test)]
+mod alt_meter_tests {
+    use super::alt_meters;
+
+    #[test]
+    fn alt_meters_follow_the_routed_source() {
+        let (outputs, mixes) = ([1.0, 2.0, 9.0, 9.0, 5.0, 6.0], [10.0, 11.0, 12.0, 13.0, 14.0, 15.0]);
+        assert_eq!(alt_meters(Some(39), &outputs, &mixes), Some([1.0, 2.0]));
+        assert_eq!(alt_meters(Some(30), &outputs, &mixes), Some([12.0, 13.0]));
+        assert_eq!(alt_meters(Some(32), &outputs, &mixes), Some([14.0, 15.0]));
+        for unmetered in [None, Some(41), Some(14)] {
+            assert_eq!(alt_meters(unmetered, &outputs, &mixes), None);
+        }
+    }
+}

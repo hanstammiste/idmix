@@ -76,4 +76,4 @@ Source codes: 0–1 mic inputs, 2–9 optical inputs, 12–17 computer playback 
 
 Mixes: 0 Main, 1 Mix A, 2 Mix B, 3 reverb send bus (inputs 0–15 only; the send follows the Main pan).
 
-Meter groups: 0 = inputs, after input processing (mic 1–2, optical 1–8, computer 1–6, reverb L/R); 1 = mix buses; 2 = outputs (Main L/R, ALT L/R, phones L/R).
+Meter groups: 0 = inputs, after input processing (mic 1–2, optical 1–8, computer 1–6, reverb L/R); 1 = mix buses; 2 = outputs (Main L/R, ALT L/R, phones L/R). On the iD2 the ALT pair of group 2 repeats Main whatever ALT is routed from, so idmix takes the ALT meters from the routed mix bus (none for the ALT monitor bus or Virtual Thru). Output meters ignore the output level.
