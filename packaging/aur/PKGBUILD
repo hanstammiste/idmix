@@ -1,0 +1,33 @@
+# Maintainer: hanstammiste
+pkgname=idmix
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Unofficial control panel for the Audient iD2 MK3'
+arch=('x86_64')
+url='https://github.com/hanstammiste/idmix'
+license=('GPL-3.0-or-later')
+depends=('gtk4' 'libadwaita' 'fontconfig' 'curl')
+makedepends=('cargo')
+optdepends=('pipewire: sample rate changes' 'alsa-utils: clock source changes')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('534373313f4510cb5e00ec6cf0eaf62b087db6d5efaac518d607ab739c5295ac')
+options=('!lto')
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  cargo fetch --locked
+}
+
+build() {
+  cd "$pkgname-$pkgver"
+  RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$srcdir=." cargo build --frozen --release -p idmix
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 target/release/idmix "$pkgdir/usr/bin/idmix"
+  install -Dm644 platform/linux/udev/70-idmix.rules "$pkgdir/usr/lib/udev/rules.d/70-idmix.rules"
+  install -Dm644 platform/linux/io.github.idmix.desktop "$pkgdir/usr/share/applications/io.github.idmix.desktop"
+  install -Dm644 data/io.github.idmix.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/io.github.idmix.svg"
+  install -Dm644 crates/idmix/fonts/OFL.txt "$pkgdir/usr/share/licenses/$pkgname/OFL.txt"
+}

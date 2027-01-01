@@ -11,7 +11,7 @@ The iD2 MK3 is class compliant: audio already works through your system driver. 
 Get the latest release from [GitHub Releases](https://github.com/hanstammiste/idmix/releases/latest).
 
 - **macOS:** Requires macOS 26 or later on Apple Silicon. Unzip the download and move `idmix-native.app` to Applications. The app is not signed with an Apple Developer ID. On first launch, try to open it, then go to **System Settings → Privacy & Security → Open Anyway**.
-- **Linux (Arch-based):** The download is built for x86_64 Arch Linux and derivatives such as CachyOS, EndeavourOS and Manjaro; it needs `gtk4` and `libadwaita`. Extract the tarball and run `sh install.sh` inside it. Install the included udev rule so idmix can access the interface (other distributions: build from source, below):
+- **Linux:** The x86_64 download is built for Arch-based distributions (Arch, CachyOS, EndeavourOS, Manjaro) and needs `gtk4` and `libadwaita`. It also starts on Ubuntu 26.04 (`libadwaita-1-0`, tried in demo mode only). On Ubuntu 24.04 it runs but some controls are drawn wrong. Extract the tarball and run `sh install.sh` inside it. Install the included udev rule so idmix can access the interface:
 
   ```sh
   sudo install -m644 70-idmix.rules /etc/udev/rules.d/
