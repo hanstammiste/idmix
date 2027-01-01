@@ -42,6 +42,8 @@
 9. **Packaging**: README screenshots, AUR package, then Flathub. (Published: github.com/hanstammiste/idmix; the full dev history stays on the local branch `history-private`.)
 
 ## Next session
+- Priority (owner): parity with iD Control, which stopped working on the owner's Mac. Wanted: mixer preset save/load, settable Reference Level, Mix A/B solo to the monitors, mono (L/R) routing and computer audio straight to headphones. Not picked: correction EQ, RoomTune. See `docs/PARITY.md`.
+- Open decision: build these in the GTK app first (recommended) or go straight to a native SwiftUI Mac app (Liquid Glass look, sharing `idmix-core`). Owner wants it as lightweight as possible; measured on macOS: 109 MB memory, about 24% of one core while running.
 - On macOS, verify audible controls, sample rate changes and clock switching with the owner (USB writes work: one same-value write).
 - Build and start the app on Linux: the GUI has not been compiled there since the macOS port (only idmix-core was cross-checked).
 - Parity quick win 6 is complete: Trim is always shown in Pre and a tooltip explains Gain, Trim and headroom. Pan and knobs reset with Alt+double-click on release; Alt-drag changes nothing and desktop bindings take priority. All faders (sends, masters, outputs, monitor) have no reset because they have no established safe default.
