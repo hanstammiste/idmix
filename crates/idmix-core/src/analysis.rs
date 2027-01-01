@@ -2,6 +2,9 @@
 
 use std::f64::consts::TAU;
 
+mod demo;
+pub use demo::Demo;
+
 pub const BANDS: usize = 36;
 pub const FLOOR: f32 = -200.0;
 const MIN_POWER: f64 = 1e-20;
@@ -638,6 +641,21 @@ impl Analyzer {
         window
     }
 
+    fn store(&mut self, samples: [f32; 2]) {
+        let index = self.frame & (self.history.len() - 1);
+        self.history[index] = samples;
+        self.filled = (self.filled + 1).min(self.history.len());
+        self.frame = self.frame.wrapping_add(1);
+    }
+
+    /// Feed an analyzer dedicated to spectrogram columns, without running the level meters.
+    /// Use a separate analyzer for level measurements, since their running windows must see each sample.
+    pub fn process_spectrum(&mut self, left: &[f32], right: &[f32]) {
+        for (&left, &right) in left.iter().zip(right) {
+            self.store([left, right].map(|x| if x.is_finite() { x } else { 0.0 }));
+        }
+    }
+
     pub fn process(&mut self, left: &[f32], right: &[f32]) {
         if self.rate == 0.0 {
             return;
@@ -649,10 +667,6 @@ impl Analyzer {
             let corr_old = self.previous(self.corr_window).map(f64::from);
             self.rms.update::<false>(input, rms_old);
             self.corr.update::<true>(input, corr_old);
-            let index = self.frame & (self.history.len() - 1);
-            self.history[index] = samples;
-            self.filled = (self.filled + 1).min(self.history.len());
-
             for (ch, sample) in input.into_iter().enumerate() {
                 let power = sample * sample;
                 self.peak[ch] = power.max(release(self.peak[ch], self.decay));
@@ -672,7 +686,7 @@ impl Analyzer {
                     self.decay,
                 );
             }
-            self.frame = self.frame.wrapping_add(1);
+            self.store(samples);
         }
     }
 
@@ -1042,7 +1056,7 @@ mod tests {
         let sine = tone(RATE, n, frequency, 0.1, 0.0);
         let invert: Vec<_> = sine.iter().map(|&x| -x).collect();
         let mut analyzer = Analyzer::new(RATE as f64);
-        analyzer.process(&sine, &invert);
+        analyzer.process_spectrum(&sine, &invert);
         let mut plain = [FLOOR; 257];
         let mut sharp = [FLOOR; 257];
         let (f_min, f_max): (f64, f64) = (1000.0, 2000.0);
