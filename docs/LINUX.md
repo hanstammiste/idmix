@@ -4,6 +4,8 @@ The GTK 4 version of idmix. For workflows that differ from the [macOS app](../RE
 
 ## Download
 
+> The 0.2.1 download predates the analysis tools and the other newer features below. Until the next release, build from source to get them.
+
 The x86_64 download on [GitHub Releases](https://github.com/hanstammiste/idmix/releases/latest) is built for Arch-based distributions (Arch, CachyOS, EndeavourOS, Manjaro) and needs `gtk4` and `libadwaita`. Builds with the analysis tools also need PipeWire 1.0 or later. Extract the tarball and run `sh install.sh` inside it. Install the included udev rule so idmix can access the interface:
 
 ```sh
