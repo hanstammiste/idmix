@@ -193,6 +193,7 @@ private struct ChannelStrip: View {
                           set: { model.mix(mix.rawValue, channel.input, "pan", ($0 * 1.28 - 64).rounded()) },
                           tint: mix.tint, snap: 50, centred: true,
                           nudge: { min(100, max(0, $0 + Double($1) / 1.28)) })
+                        .padding(.horizontal, 7)
                         .accessibilityLabel("\(title) pan")
                         .accessibilityValue(panText)
                         .help("Pan · ⌥-scroll for single steps")
