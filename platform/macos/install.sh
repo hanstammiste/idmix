@@ -27,15 +27,16 @@ if [ -n "$package" ]; then
     rust_target="$stage/rust"
 else
     apps="$HOME/Applications"
-    app="$apps/idmix-native.app"
+    app="$apps/idmix.app"
     mkdir -p "$apps"
     if [ -e "$app" ] || [ -L "$app" ]; then
-        if [ -L "$app" ] || [ "$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist" 2>/dev/null)" != io.github.idmix.native ]; then
-            printf 'Refusing to replace %s: not an idmix native app bundle.\n' "$app" >&2
-            exit 1
-        fi
+        # io.github.idmix was the GTK bundle older versions installed here.
+        case "$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist" 2>/dev/null)" in
+            io.github.idmix.native|io.github.idmix) [ ! -L "$app" ] ;;
+            *) false ;;
+        esac || { printf 'Refusing to replace %s: not an idmix app bundle.\n' "$app" >&2; exit 1; }
     fi
-    stage=$(mktemp -d "$apps/.idmix-native.XXXXXX")
+    stage=$(mktemp -d "$apps/.idmix.XXXXXX")
     rust_target=../bridge/target
 fi
 trap 'rm -rf "$stage"' EXIT
@@ -46,7 +47,7 @@ if [ -n "$package" ]; then
         "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo")
 fi
 cargo build --release --locked --manifest-path ../bridge/Cargo.toml --target-dir "$rust_target"
-bundle="$stage/idmix-native.app"
+bundle="$stage/idmix.app"
 contents="$bundle/Contents"
 mkdir -p "$contents/MacOS"
 install -m644 Info.plist "$contents/Info.plist"
@@ -59,14 +60,14 @@ xcrun swiftc -O -whole-module-optimization -warnings-as-errors -parse-as-library
     -target "$(uname -m)-apple-macos26.0" -import-objc-header ../bridge/idmix.h \
     ./*.swift "$rust_target/release/libidmix_native_bridge.a" \
     -framework IOKit -framework CoreAudio -framework CoreFoundation -framework Security \
-    -o "$contents/MacOS/idmix-native"
+    -o "$contents/MacOS/idmix"
 mkdir -p "$contents/Resources" "$stage/idmix.iconset"
 install -m644 "$root/LICENSE" "$contents/Resources/LICENSE"
-"$contents/MacOS/idmix-native" --write-iconset "$stage/idmix.iconset"
+"$contents/MacOS/idmix" --write-iconset "$stage/idmix.iconset"
 iconutil -c icns -o "$contents/Resources/idmix.icns" "$stage/idmix.iconset"
 if [ -n "$package" ]; then
-    strip -S -x "$contents/MacOS/idmix-native"
-    strings "$contents/MacOS/idmix-native" > "$stage/strings"
+    strip -S -x "$contents/MacOS/idmix"
+    strings "$contents/MacOS/idmix" > "$stage/strings"
     if grep -Eq '/(Users|home)/' "$stage/strings"; then
         printf 'Refusing to package a binary containing user paths.\n' >&2
         exit 1
@@ -93,5 +94,10 @@ if ! mv "$bundle" "$app"; then
         printf 'The previous app is at %s/previous.app\n' "$stage" >&2
     fi
     exit 1
+fi
+# The app was first installed as idmix-native.app.
+old="$apps/idmix-native.app"
+if [ ! -L "$old" ] && [ "$(plutil -extract CFBundleIdentifier raw -o - "$old/Contents/Info.plist" 2>/dev/null)" = io.github.idmix.native ]; then
+    rm -rf "$old"
 fi
 printf 'Installed %s\n' "$app"

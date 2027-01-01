@@ -15,6 +15,8 @@ struct Console: View {
     let tools: AnyView
     @LocalState private var mix: Mix
     @LocalState private var focusedInput: Int?
+    @Namespace private var mixes
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(model: IDMixModel, target: SignalTarget? = nil, navigation: AnyView, tools: AnyView) {
         self.navigation = navigation
@@ -55,24 +57,29 @@ struct Console: View {
                 Spacer()
                 navigation
                 Spacer()
-                GlassEffectContainer(spacing: 4) {
-                    HStack(spacing: 4) {
-                        ForEach(Mix.allCases, id: \.self) { item in
-                            Button { focusedInput = nil; mix = item } label: {
-                                Text(item.title)
-                                    .font(.callout.weight(mix == item ? .semibold : .regular))
-                                    .foregroundStyle(.primary)
-                                    .padding(.horizontal, 13)
-                                    .padding(.vertical, 6)
-                                    .contentShape(.capsule)
-                            }
-                            .buttonStyle(.plain)
-                            .glassEffect(mix == item ? .regular.tint(item.tint.opacity(0.35)).interactive() : .identity)
-                            .accessibilityAddTraits(mix == item ? .isSelected : [])
+                HStack(spacing: 4) {
+                    ForEach(Mix.allCases, id: \.self) { item in
+                        Button { focusedInput = nil; mix = item } label: {
+                            Text(item.title)
+                                .font(.callout.weight(mix == item ? .semibold : .regular))
+                                .foregroundStyle(.primary)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 6)
+                                .contentShape(.capsule)
                         }
+                        .buttonStyle(.plain)
+                        .matchedGeometryEffect(id: item, in: mixes)
+                        .accessibilityAddTraits(mix == item ? .isSelected : [])
                     }
-                    .padding(2)
                 }
+                // One highlight that glides to the chosen mix: a soft start and a long ease-out.
+                .background {
+                    Color.clear
+                        .glassEffect(.regular.tint(mix.tint.opacity(0.45)))
+                        .matchedGeometryEffect(id: mix, in: mixes, isSource: false)
+                        .animation(reduceMotion ? nil : .timingCurve(0.35, 0.2, 0.15, 1, duration: 0.42), value: mix)
+                }
+                .padding(2)
                 .background(.primary.opacity(0.06), in: .capsule)
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Mix")

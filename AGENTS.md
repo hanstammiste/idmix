@@ -22,7 +22,7 @@ idmix controls the Audient iD2 MK3. SwiftUI is the primary macOS app; GTK4/libad
 - Root Cargo workspace: shared Rust core and Linux GTK app. With the GTK development dependencies from the README available, run `cargo build`, `cargo clippy --all-targets -- -D warnings` and `cargo test` from the root. GTK stays buildable for workspace checks on macOS, but is not shipped there. For core-only checks without GTK dependencies, select `-p idmix-core`.
 - Linux app: `sh platform/linux/install.sh` installs for the current user; `./target/debug/idmix --demo` exercises a dev build without a device.
 - macOS Rust bridge: a separate Cargo workspace in `platform/macos/bridge`. Run `cargo clippy --all-targets -- -D warnings` and `cargo test` there too.
-- Native macOS app: `sh platform/macos/install.sh` builds and installs `~/Applications/idmix-native.app`; use its **Try Demo** button or pass `--demo` to its executable. See README for the macOS and toolchain requirements. The optional `--writes` belongs to the installer, not the app.
+- Native macOS app: `sh platform/macos/install.sh` builds and installs `~/Applications/idmix.app`; use its **Try Demo** button or pass `--demo` to its executable. See README for the macOS and toolchain requirements. The optional `--writes` belongs to the installer, not the app.
 
 To compile the native app without installing or starting it, run from the repository root on macOS:
 
@@ -37,6 +37,6 @@ To compile the native app without installing or starting it, run from the reposi
         -target "$(uname -m)-apple-macos26.0" -import-objc-header platform/macos/bridge/idmix.h \
         platform/macos/app/*.swift "$work/rust/release/libidmix_native_bridge.a" \
         -framework IOKit -framework CoreAudio -framework CoreFoundation -framework Security \
-        -o "$work/idmix-native"
+        -o "$work/idmix"
 )
 ```
