@@ -43,6 +43,7 @@ pub fn set_zones(new: Zones) {
 pub struct Meter {
     pub area: gtk::DrawingArea,
     db: Rc<Cell<f64>>,
+    readout: Option<(gtk::Label, Cell<i32>)>,
 }
 
 impl Meter {
@@ -94,10 +95,23 @@ impl Meter {
                 let _ = cr.fill();
             }
         });
-        Self { area, db }
+        Self { area, db, readout: None }
+    }
+
+    pub(crate) fn with_readout(mut self, label: &gtk::Label) -> Self {
+        self.readout = Some((label.clone(), Cell::new(i32::MIN)));
+        self
     }
 
     pub fn set_db(&self, db: Option<f64>) {
+        if let Some((label, shown)) = &self.readout && label.is_mapped() {
+            let rounded = db.map_or(i32::MIN, |v| v.round() as i32);
+            if shown.replace(rounded) != rounded {
+                if rounded == i32::MIN { label.set_label("—"); }
+                else if rounded as f64 <= FLOOR_DB { label.set_label("−∞"); }
+                else { label.set_label(&rounded.to_string()); }
+            }
+        }
         let v = db.unwrap_or(f64::NEG_INFINITY);
         if v != self.db.get() {
             self.db.set(v);

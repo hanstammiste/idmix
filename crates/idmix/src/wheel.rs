@@ -1,6 +1,7 @@
 //! Shared fader and knob wheel handling; steps use the value domain, not tapered travel.
 
 use gtk::{gdk, glib, prelude::*};
+use std::rc::Rc;
 use idmix_core::controls::FLOOR_DB;
 
 #[derive(Clone, Copy)]
@@ -38,7 +39,11 @@ fn allowed(prefs: crate::prefs::FaderWheel, target: Target, state: gdk::Modifier
         Target::Knob => prefs.targets == 0 || prefs.targets == 2,
     };
     let modifier = MODIFIERS[prefs.key as usize];
-    enabled && (!prefs.require_key || state.contains(modifier))
+    enabled && (!prefs.require_key || state.intersects(modifier | gdk::ModifierType::ALT_MASK))
+}
+
+fn step_index(prefs: crate::prefs::FaderWheel, state: gdk::ModifierType) -> usize {
+    if state.contains(gdk::ModifierType::ALT_MASK) { 2 } else { prefs.step as usize }
 }
 
 fn connect(widget: &impl IsA<gtk::Widget>, target: Target, change: impl Fn(f64, usize) + 'static) {
@@ -47,10 +52,11 @@ fn connect(widget: &impl IsA<gtk::Widget>, target: Target, change: impl Fn(f64, 
     wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
     wheel.connect_scroll(move |c, _, dy| {
         let prefs = crate::prefs::fader_wheel();
-        if dy == 0.0 || !allowed(prefs, target, c.current_event_state()) {
+        let state = c.current_event_state();
+        if dy == 0.0 || !allowed(prefs, target, state) {
             return glib::Propagation::Proceed;
         }
-        change(-dy, prefs.step as usize);
+        change(-dy, step_index(prefs, state));
         glib::Propagation::Stop
     });
     widget.add_controller(wheel);
@@ -131,12 +137,28 @@ pub fn attach(
     // GTK must not round tapered positions before the dB callback sees them.
     scale.set_round_digits(-1);
     let weak = scale.downgrade();
-    connect(scale, Target::Fader, move |direction, size| {
+    let adjust = Rc::new(move |direction, size: usize| {
         if let Some(scale) = weak.upgrade() {
             let db = next(to_db(scale.value()), direction, kind.steps()[size], min, max);
             scale.set_value(to_position(db));
         }
     });
+    let wheel = adjust.clone();
+    connect(scale, Target::Fader, move |direction, size| wheel(direction, size));
+    let arrows = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+    arrows.connect_key_pressed(move |_, key, _, state| {
+        if state.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SUPER_MASK) {
+            return glib::Propagation::Proceed;
+        }
+        let direction = match key {
+            gdk::Key::Up | gdk::Key::Right => 1.0,
+            gdk::Key::Down | gdk::Key::Left => -1.0,
+            _ => return glib::Propagation::Proceed,
+        };
+        adjust(direction, 2);
+        glib::Propagation::Stop
+    });
+    scale.add_controller(arrows);
 }
 
 #[cfg(test)]
@@ -153,7 +175,11 @@ mod tests {
                     let mut prefs = crate::prefs::FaderWheel { targets, require_key: true, key: key as u32, step: 1 };
                     assert!(!allowed(prefs, target, gdk::ModifierType::empty()));
                     assert_eq!(allowed(prefs, target, modifier), enabled);
-                    assert!(!allowed(prefs, target, modifiers[(key + 1) % 4]));
+                    assert_eq!(allowed(prefs, target, modifiers[(key + 1) % 4]),
+                        enabled && modifiers[(key + 1) % 4] == gdk::ModifierType::ALT_MASK);
+                    assert_eq!(allowed(prefs, target, gdk::ModifierType::ALT_MASK), enabled);
+                    assert_eq!(step_index(prefs, gdk::ModifierType::ALT_MASK), 2);
+                    assert_eq!(step_index(prefs, gdk::ModifierType::empty()), 1);
                     prefs.require_key = false;
                     assert_eq!(allowed(prefs, target, gdk::ModifierType::empty()), enabled);
                 }

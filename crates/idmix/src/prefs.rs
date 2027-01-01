@@ -35,6 +35,7 @@ pub fn set_demo(demo: bool) {
     if DEMO.replace(demo) != demo {
         DEMO_PREFS.with_borrow_mut(HashMap::clear);
         FADER_WHEEL.set(load_fader_wheel());
+        PEAK_AVERAGE.set(load_peak_average());
     }
 }
 
@@ -92,6 +93,63 @@ pub fn sync() -> SyncPref {
 
 pub fn set_sync(p: SyncPref) {
     set("sync", p.key());
+}
+
+pub(crate) fn appearance() -> u32 {
+    match get("appearance").as_deref() {
+        Some("light") => 1,
+        Some("dark") => 2,
+        _ => 0,
+    }
+}
+
+pub(crate) fn set_appearance(choice: u32) {
+    if let Some(key) = ["system", "light", "dark"].get(choice as usize) {
+        set("appearance", key);
+        apply_appearance(choice);
+    }
+}
+
+pub(crate) fn apply_appearance(choice: u32) {
+    adw::StyleManager::default().set_color_scheme(match choice {
+        1 => adw::ColorScheme::ForceLight,
+        2 => adw::ColorScheme::ForceDark,
+        _ => adw::ColorScheme::Default,
+    });
+}
+
+pub(crate) fn nav_text() -> bool {
+    get("nav_text").is_some_and(|v| v == "true")
+}
+
+pub(crate) fn set_nav_text(text: bool) {
+    set("nav_text", if text { "true" } else { "false" });
+}
+
+pub(crate) fn show_history() -> bool {
+    get("show_history").is_none_or(|v| v != "false")
+}
+
+pub(crate) fn set_show_history(show: bool) {
+    set("show_history", if show { "true" } else { "false" });
+}
+
+fn load_peak_average() -> f64 {
+    get("peak_average").and_then(|v| v.parse::<f64>().ok())
+        .filter(|v| (0.0..=5.0).contains(v)).unwrap_or(1.0)
+}
+
+thread_local! {
+    static PEAK_AVERAGE: Cell<f64> = Cell::new(load_peak_average());
+}
+
+pub(crate) fn peak_average() -> f64 {
+    PEAK_AVERAGE.get()
+}
+
+pub(crate) fn set_peak_average(seconds: f64) {
+    PEAK_AVERAGE.set(seconds);
+    set("peak_average", &format!("{seconds:.1}"));
 }
 
 pub fn history_source() -> crate::level_history::Source {
@@ -171,9 +229,16 @@ pub fn meter_zones() -> crate::meter::Zones {
     let colour = |k: &str, d: &str| {
         get(k).and_then(|v| gtk::gdk::RGBA::parse(v.as_str()).ok()).unwrap_or_else(|| gtk::gdk::RGBA::parse(d).expect("valid default colour"))
     };
+    let yellow = num("meter_yellow", -18.0);
+    let red = num("meter_red", -6.0);
+    let (yellow, red) = if (-60.0..=0.0).contains(&yellow) && (yellow..=0.0).contains(&red) {
+        (yellow, red)
+    } else {
+        (-18.0, -6.0)
+    };
     crate::meter::Zones {
-        yellow: num("meter_yellow", -18.0),
-        red: num("meter_red", -6.0),
+        yellow,
+        red,
         colours: [colour("meter_green", "#2fb344"), colour("meter_yellow_colour", "#f5c400"), colour("meter_red_colour", "#e2231a")],
     }
 }
@@ -207,11 +272,20 @@ mod tests {
         assert!(sync() == SyncPref::RestoreSaved);
         set_fader_wheel(FaderWheel { targets: 3, require_key: true, key: 2, step: 0 });
         assert_eq!(fader_wheel().targets, 3);
+        set_show_history(false);
+        set_peak_average(4.0);
+        set_nav_text(true);
+        assert!(!show_history());
+        assert_eq!(peak_average(), 4.0);
+        assert!(nav_text());
         // Reset the isolated store without ever reading the real preferences.
         DEMO.set(false);
         set_demo(true);
         assert_eq!(get("sync"), None);
         assert_eq!(fader_wheel().targets, 0);
+        assert!(show_history());
+        assert_eq!(peak_average(), 1.0);
+        assert!(!nav_text());
         DEMO.set(false);
     }
 }

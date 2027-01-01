@@ -1,99 +1,164 @@
 use std::rc::Rc;
+use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::glib;
 use idmix_core::controls::{self, Ctl, Value};
-use idmix_core::session::Cmd;
+use idmix_core::session;
 
-use crate::{Binding, Ui, smartgain};
+use crate::{Ui, smartgain::{self, Phase, Selection}};
 use crate::widgets::{combo, info};
 
 impl Ui {
-    /// Starts Smartgain on exactly the included inputs, re-arming them first.
-    pub(crate) fn start_smartgain(&self) {
-        let sel: [bool; controls::MIC_INPUTS as usize] = std::array::from_fn(|a| {
-            self.bindings.borrow().get(&Ctl::SgArmed(a as u8)).into_iter().flatten().any(|b| matches!(b, Binding::Switch(s) if s.is_active()))
-        });
-        if !sel.iter().any(|&x| x) {
-            self.toasts.add_toast(adw::Toast::new("Include at least one input first"));
-            return;
+    fn set_smartgain_selection(&self, selected: Selection) {
+        let updating = self.updating.replace(true);
+        for (row, selected) in self.sg_panel.armed.iter().zip(selected) { row.set_active(selected); }
+        self.updating.set(updating);
+        self.sg_panel.update_selection();
+    }
+
+    pub(crate) fn reset_smartgain(&self) {
+        self.sg_panel.hide();
+        self.sg_panel.set_ready(false, false);
+        self.sg_panel.can_undo.set(false);
+        self.sg_panel.hardware_armed.set(Selection::default());
+        self.sg_selection.set(Selection::default());
+        self.sg_results.set(Default::default());
+        self.sg_status.set(0);
+        self.sg_countdown.set(0);
+        self.sg_duration.set(0);
+        self.set_smartgain_selection(Selection::default());
+    }
+
+    pub(crate) fn ready_smartgain(&self) {
+        self.sg_panel.set_ready(true, self.demo.get() || session::writes_enabled());
+        if self.sg_status.get() == 1 { self.follow_smartgain(Ctl::SgStatus, Value::Int(1)); }
+    }
+
+    fn run_smartgain(self: &Rc<Self>, selected: Selection) {
+        let panel = &self.sg_panel;
+        if !panel.editable() || panel.phase().busy() || !selected.contains(&true) { return; }
+        self.sg_selection.set(selected);
+        panel.pending(Phase::Starting);
+        for (a, armed) in (0..controls::MIC_INPUTS).zip(selected) {
+            self.send(Ctl::SgArmed(a), Value::Bool(armed));
         }
-        self.run_smartgain(sel);
-    }
-
-    /// Arms exactly `sel` (the iD2 clears its arming after a run) and starts a run.
-    pub(crate) fn run_smartgain(&self, sel: [bool; controls::MIC_INPUTS as usize]) {
-        self.sg_selection.set(sel);
-        for (a, &armed) in sel.iter().enumerate() {
-            let _ = self.tx.send(Cmd::Set(Ctl::SgArmed(a as u8), Value::Bool(armed)));
-        }
-        // The iD2 can drop a command that arrives right after a change; give it a moment.
-        let tx = self.tx.clone();
-        glib::timeout_add_local_once(std::time::Duration::from_millis(400), move || {
-            let _ = tx.send(Cmd::Set(Ctl::SgTrigger, Value::Int(controls::SG_RUN)));
+        // The iD2 can drop a trigger sent immediately after arming.
+        self.smartgain_after(Duration::from_millis(400), |ui| {
+            ui.send(Ctl::SgTrigger, Value::Int(controls::SG_RUN));
+            ui.smartgain_after(Duration::from_secs(3), |ui| {
+                ui.sg_panel.show_setup("SmartGain did not start. Check the input selection and try again.");
+            });
         });
     }
 
-    fn gain(&self, a: usize) -> f64 {
-        self.bindings
-            .borrow()
-            .get(&Ctl::Gain(a as u8))
-            .into_iter()
-            .flatten()
-            .find_map(|b| if let Binding::Knob(k) = b { Some(k.value().round()) } else { None })
-            .unwrap_or(0.0)
+    fn smartgain_after(self: &Rc<Self>, delay: Duration, action: impl FnOnce(&Rc<Self>) + 'static) {
+        self.sg_panel.cancel_task();
+        let weak = Rc::downgrade(self);
+        let id = glib::timeout_add_local_once(delay, move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.sg_panel.task.borrow_mut().take();
+                action(&ui);
+            }
+        });
+        *self.sg_panel.task.borrow_mut() = Some(id);
     }
 
-    /// Inputs of the last run that didn't pass.
-    fn smartgain_failed(&self) -> [bool; controls::MIC_INPUTS as usize] {
+    fn stop_smartgain(self: &Rc<Self>) {
+        let panel = &self.sg_panel;
+        if !panel.editable() || !matches!(panel.phase(), Phase::Starting | Phase::Running) { return; }
+        panel.pending(Phase::Stopping);
+        self.send(Ctl::SgTrigger, Value::Int(controls::SG_STOP));
+        self.smartgain_after(Duration::from_secs(2), |ui| {
+            if ui.sg_status.get() == 1 {
+                ui.sg_panel.resume(ui.sg_countdown.get(), ui.sg_duration.get());
+                ui.sg_panel.message("SmartGain is still measuring. Try stopping again.");
+            } else {
+                ui.sg_panel.hide();
+            }
+        });
+    }
+
+    fn undo_smartgain(&self) {
+        let panel = &self.sg_panel;
+        if !panel.editable() || panel.phase().busy() || !panel.can_undo.replace(false) { return; }
+        self.send(Ctl::SgTrigger, Value::Int(controls::SG_RESTORE));
+        panel.hide();
+    }
+
+    fn smartgain_gains(&self) -> [f64; controls::MIC_INPUTS as usize] {
+        let values = self.values.borrow();
+        std::array::from_fn(|a| values.get(&Ctl::Gain(a as u8)).map_or(0.0, |v| v.as_f64()))
+    }
+
+    fn smartgain_failed(&self) -> Selection {
         let (sel, res) = (self.sg_selection.get(), self.sg_results.get());
         std::array::from_fn(|a| sel[a] && res[a] != 1)
     }
 
-    /// Announces the outcome when a Smartgain run ends (status leaves "measuring").
     pub(crate) fn follow_smartgain(&self, ctl: Ctl, v: Value) {
+        let panel = &self.sg_panel;
         match ctl {
+            Ctl::SgArmed(a) => {
+                let a = usize::from(a);
+                let mut armed = panel.hardware_armed.get();
+                let changed = armed[a] != v.as_bool();
+                armed[a] = v.as_bool();
+                panel.hardware_armed.set(armed);
+                if changed && panel.phase() == Phase::Setup {
+                    let mut selected = panel.selected();
+                    selected[a] = armed[a];
+                    self.set_smartgain_selection(selected);
+                }
+            }
             Ctl::SgResult(a) => {
-                let mut r = self.sg_results.get();
-                r[a as usize] = v.as_int();
-                self.sg_results.set(r);
+                let mut results = self.sg_results.get();
+                results[usize::from(a)] = v.as_int();
+                self.sg_results.set(results);
             }
             Ctl::SgCountdown => self.sg_countdown.set(v.as_int()),
             Ctl::SgDuration => self.sg_duration.set(v.as_int()),
             Ctl::SgStatus => {
-                let (was, now) = (self.sg_status.replace(v.as_int()), v.as_int());
-                if was != 1 && now == 1 {
-                    // Also covers runs started with the SMART button: take the iD2's arming.
-                    let armed: [bool; controls::MIC_INPUTS as usize] = std::array::from_fn(|a| {
-                        self.bindings.borrow().get(&Ctl::SgArmed(a as u8)).into_iter().flatten().any(|b| matches!(b, Binding::Switch(s) if s.is_active()))
-                    });
-                    if armed.iter().any(|&x| x) {
-                        self.sg_selection.set(armed);
+                let status = v.as_int();
+                self.sg_status.set(status);
+                if !panel.ready() { return; }
+                let phase = panel.phase();
+                let next = phase.acknowledge(status == 1);
+                if next == phase { return; }
+                if next == Phase::Running {
+                    panel.cancel_task();
+                    panel.can_undo.set(false);
+                    if phase != Phase::Starting {
+                        let armed = panel.hardware_armed.get();
+                        self.sg_selection.set(if armed.contains(&true) { armed } else { panel.selected() });
                     }
-                    self.sg_gains_before.set(std::array::from_fn(|a| self.gain(a)));
-                    self.sg_panel.run(self.sg_countdown.get(), self.sg_duration.get());
-                } else if was == 1 && now != 1 {
-                    let sel = self.sg_selection.get();
-                    let mut lines: Vec<String> = (0..sel.len())
-                        .filter(|&a| sel[a])
-                        .map(|a| {
-                            let r = self.sg_results.get()[a];
-                            format!(
-                                "{}: {}, gain {:.0} dB (was {:.0} dB)",
-                                self.mixer.channel_name(a),
-                                controls::SG_RESULTS.get(r as usize).copied().unwrap_or("?"),
-                                self.gain(a),
-                                self.sg_gains_before.get()[a]
-                            )
-                        })
-                        .collect();
-                    lines.insert(0, smartgain::result_summary(sel, self.sg_results.get()));
-                    if self.sg_results.get().iter().any(|&r| r == 2 || r == 4) {
-                        lines.push("Perform louder during the measurement, or choose a longer measurement time.".into());
+                    self.sg_gains_before.set(self.smartgain_gains());
+                    panel.run(self.sg_countdown.get(), self.sg_duration.get());
+                } else if next == Phase::Setup {
+                    panel.hide();
+                } else if next == Phase::Results {
+                    let results = self.sg_results.get();
+                    let mut selected = self.sg_selection.get();
+                    if !selected.contains(&true) {
+                        selected = results.map(|r| r != 0);
+                        self.sg_selection.set(selected);
                     }
-                    let head = if now == 2 { "Smartgain done" } else { "Smartgain didn't finish" };
-                    let failed = self.smartgain_failed().iter().any(|&x| x);
-                    self.sg_panel.results(head, &lines.join("\n"), failed);
+                    let any_assigned = selected.contains(&true);
+                    if any_assigned { self.set_smartgain_selection(selected); }
+                    panel.can_undo.set(true);
+                    let before = self.sg_gains_before.get();
+                    let after = self.smartgain_gains();
+                    let mut lines = smartgain::result_summary(selected, results);
+                    for (a, _) in selected.into_iter().enumerate().filter(|&(_, assigned)| assigned) {
+                        let result = controls::SG_RESULTS.get(results[a] as usize).copied().unwrap_or("Unknown result");
+                        lines.push_str(&format!("\n{}: {result} · {:.0} dB (was {:.0} dB)",
+                            self.mixer.channel_name(a), after[a], before[a]));
+                    }
+                    if results.iter().zip(selected).any(|(&r, assigned)| assigned && (r == 2 || r == 4)) {
+                        lines.push_str("\nPerform louder during the measurement, or choose a longer measurement time.");
+                    }
+                    let head = if status == 2 { "Measurement complete" } else { "SmartGain didn’t finish" };
+                    panel.results(head, &lines, self.smartgain_failed().contains(&true), any_assigned);
                 }
             }
             _ => {}
@@ -101,115 +166,92 @@ impl Ui {
     }
 }
 
-pub(crate) fn smartgain_settings(ui: &Rc<Ui>) -> adw::PreferencesPage {
+pub(crate) fn smartgain_settings(ui: &Rc<Ui>) {
+    let panel = &ui.sg_panel;
     let p = adw::PreferencesPage::new();
-    let g = adw::PreferencesGroup::builder()
-        .title("Smartgain")
-        .description("Include the inputs to measure, press Start, then perform at your loudest after the countdown. “Undo last run” puts back the gains from just before the most recent run. Later runs reuse the last selection.")
-        .build();
+    p.set_vexpand(true);
+    let g = adw::PreferencesGroup::builder().title("SmartGain")
+        .description("Choose the inputs to measure, then perform at your loudest after the countdown.").build();
     p.add(&g);
-    combo(ui, &g, "Measurement time", Ctl::SgDuration, controls::SG_DURATIONS);
-    combo(ui, &g, "Countdown", Ctl::SgCountdown, controls::SG_COUNTDOWNS);
-    info(ui, &g, "Status", Ctl::SgStatus, |v| controls::SG_STATUS.get(v.as_int() as usize).copied().unwrap_or("?").to_owned());
-    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    buttons.set_valign(gtk::Align::Center);
-    for (label, value, class) in [("Start", controls::SG_RUN, "suggested-action"), ("Stop", controls::SG_STOP, ""), ("Undo last run", controls::SG_RESTORE, "")] {
-        let b = gtk::Button::with_label(label);
-        if !class.is_empty() {
-            b.add_css_class(class);
-        }
-        let u = ui.clone();
-        b.connect_clicked(move |_| {
-            if value == controls::SG_RUN {
-                u.start_smartgain();
-            } else {
-                let _ = u.tx.send(Cmd::Set(Ctl::SgTrigger, Value::Int(value)));
-            }
-        });
-        buttons.append(&b);
-    }
-    let row = adw::ActionRow::builder().use_markup(false).title("Run").build();
-    row.add_suffix(&buttons);
+    info(ui, &g, "Status", Ctl::SgStatus, |v| controls::SG_STATUS.get(v.as_int() as usize).copied().unwrap_or("Unavailable").to_owned());
+    let selection_buttons = gtk::Box::builder().spacing(6).valign(gtk::Align::Center).build();
+    selection_buttons.append(&panel.select_all);
+    selection_buttons.append(&panel.clear_all);
+    let row = adw::ActionRow::builder().title("Inputs to measure").build();
+    row.add_suffix(&selection_buttons);
     g.add(&row);
-    let summary = gtk::Label::builder().xalign(0.0).build();
-    let selection_buttons = gtk::Box::builder().spacing(6).build();
-    let selection_row = adw::ActionRow::builder().title("Inputs to measure").build();
-    selection_row.add_suffix(&selection_buttons);
-    g.add(&selection_row);
+    g.add(panel.summary());
     let mut groups = Vec::new();
-    let mut switches = Vec::new();
-    for a in 0..controls::MIC_INPUTS {
-        let input = adw::PreferencesGroup::builder().title(ui.mixer.channel_name(a as usize)).build();
-        let armed = adw::SwitchRow::builder().title("Include in measurement").build();
-        let u = ui.clone();
-        armed.connect_active_notify(move |row| u.send(Ctl::SgArmed(a), Value::Bool(row.is_active())));
-        ui.bind(Ctl::SgArmed(a), Binding::Switch(armed.clone()));
-        input.add(&armed);
-        combo(ui, &input, "Target", Ctl::SgTarget(a), controls::SG_TARGETS);
-        info(ui, &input, "Last result", Ctl::SgResult(a), |v| {
-            controls::SG_RESULTS.get(v.as_int() as usize).copied().unwrap_or("?").to_owned()
+    for (a, armed) in (0..controls::MIC_INPUTS).zip(&panel.armed) {
+        let group = adw::PreferencesGroup::builder().title(ui.mixer.channel_name(a as usize)).build();
+        let weak = Rc::downgrade(ui);
+        armed.connect_active_notify(move |row| {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.sg_panel.editable() && ui.sg_panel.phase() == Phase::Setup {
+                ui.send(Ctl::SgArmed(a), Value::Bool(row.is_active()));
+            }
+            ui.sg_panel.update_selection();
         });
-        p.add(&input);
-        groups.push(input);
-        switches.push(armed);
-    }
-    let switches = Rc::new(switches);
-    for switch in switches.iter() {
-        let (switches, summary) = (switches.clone(), summary.clone());
-        switch.connect_active_notify(move |_| {
-            let count = switches.iter().filter(|s| s.is_active()).count();
-            summary.set_label(&format!("Assigned: {count} · Unassigned: {}", switches.len() - count));
+        group.add(armed);
+        combo(ui, &group, "Target", Ctl::SgTarget(a), controls::SG_TARGETS);
+        info(ui, &group, "Last result", Ctl::SgResult(a), |v| {
+            controls::SG_RESULTS.get(v.as_int() as usize).copied().unwrap_or("Unknown result").to_owned()
         });
+        p.add(&group);
+        groups.push(group);
     }
-    for (label, active) in [("Select All", true), ("Clear All", false)] {
-        let button = gtk::Button::with_label(label);
-        let switches = switches.clone();
-        button.connect_clicked(move |_| {
-            for switch in switches.iter() { switch.set_active(active); }
-        });
-        selection_buttons.append(&button);
-    }
-    g.add(&summary);
+    let timing = adw::PreferencesGroup::new();
+    combo(ui, &timing, "Measurement time", Ctl::SgDuration, controls::SG_DURATIONS);
+    combo(ui, &timing, "Countdown", Ctl::SgCountdown, controls::SG_COUNTDOWNS);
+    p.add(&timing);
+    let buttons = gtk::Box::builder().spacing(6).halign(gtk::Align::End).margin_top(8).build();
+    buttons.append(&panel.undo_setup);
+    buttons.append(&panel.start);
+    panel.settings.append(&p);
+    panel.settings.append(&buttons);
     let weak = Rc::downgrade(ui);
-    ui.sg_panel.root.connect_visible_notify(move |panel| {
-        if !panel.is_visible() { return; }
+    panel.settings.connect_map(move |_| {
         let Some(ui) = weak.upgrade() else { return };
-        if !ui.sg_panel.settings.is_visible() { return; }
         for (a, group) in groups.iter().enumerate() {
             group.set_title(&ui.mixer.channel_name(a));
+            group.set_sensitive(ui.sg_panel.editable());
         }
-        // The device clears arming after a run; restore the remembered UI selection only.
-        if !switches.iter().any(|s| s.is_active()) {
-            ui.updating.set(true);
-            for (switch, selected) in switches.iter().zip(ui.sg_selection.get()) {
-                switch.set_active(selected);
-            }
-            ui.updating.set(false);
-        }
-        let count = switches.iter().filter(|s| s.is_active()).count();
-        summary.set_label(&format!("Assigned: {count} · Unassigned: {}", switches.len() - count));
+        timing.set_sensitive(ui.sg_panel.editable());
     });
-    p
 }
 
 pub(crate) fn wire_smartgain_panel(ui: &Rc<Ui>) {
     let p = &ui.sg_panel;
-    let u = ui.clone();
-    p.stop.connect_clicked(move |_| {
-        // Mark the run as ended here, so the status change doesn't show results.
-        u.sg_status.set(0);
-        u.sg_panel.hide();
-        let _ = u.tx.send(Cmd::Set(Ctl::SgTrigger, Value::Int(controls::SG_STOP)));
+    let weak = Rc::downgrade(ui);
+    p.root.connect_visible_notify(move |root| {
+        if !root.is_visible() && let Some(ui) = weak.upgrade() { ui.sg_panel.hide(); }
     });
-    let u = ui.clone();
-    p.keep.connect_clicked(move |_| u.sg_panel.hide());
-    let u = ui.clone();
-    p.undo.connect_clicked(move |_| {
-        u.sg_panel.hide();
-        let _ = u.tx.send(Cmd::Set(Ctl::SgTrigger, Value::Int(controls::SG_RESTORE)));
+    let weak = Rc::downgrade(ui);
+    p.start.connect_clicked(move |_| {
+        if let Some(ui) = weak.upgrade() { ui.run_smartgain(ui.sg_panel.selected()); }
     });
-    let u = ui.clone();
-    p.retry_failed.connect_clicked(move |_| u.run_smartgain(u.smartgain_failed()));
-    let u = ui.clone();
-    p.retry_all.connect_clicked(move |_| u.run_smartgain(u.sg_selection.get()));
+    let weak = Rc::downgrade(ui);
+    p.stop.connect_clicked(move |_| { if let Some(ui) = weak.upgrade() { ui.stop_smartgain(); } });
+    let weak = Rc::downgrade(ui);
+    p.keep.connect_clicked(move |_| { if let Some(ui) = weak.upgrade() { ui.sg_panel.hide(); } });
+    for b in [&p.undo_setup, &p.undo] {
+        let weak = Rc::downgrade(ui);
+        b.connect_clicked(move |_| { if let Some(ui) = weak.upgrade() { ui.undo_smartgain(); } });
+    }
+    let weak = Rc::downgrade(ui);
+    p.retry_failed.connect_clicked(move |_| {
+        if let Some(ui) = weak.upgrade() { ui.run_smartgain(ui.smartgain_failed()); }
+    });
+    let weak = Rc::downgrade(ui);
+    p.retry_all.connect_clicked(move |_| {
+        if let Some(ui) = weak.upgrade() { ui.run_smartgain(ui.sg_selection.get()); }
+    });
+    for (b, on) in [(&p.select_all, true), (&p.clear_all, false)] {
+        let weak = Rc::downgrade(ui);
+        b.connect_clicked(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                for row in &ui.sg_panel.armed { row.set_active(on); }
+            }
+        });
+    }
 }

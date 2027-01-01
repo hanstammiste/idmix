@@ -2,10 +2,78 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use idmix_core::controls::{self, Ctl};
+use idmix_core::controls::{self, Ctl, Value};
 
 use crate::{Binding, Ui, meter, prefs};
-use crate::widgets::{combo, group, info, phantom_label, switch};
+use crate::widgets::{combo, combo_row, group, info, phantom_label, scale, switch};
+
+#[derive(Clone, Copy, Default)]
+struct Average {
+    power: f64,
+    tick: u8,
+}
+
+impl Average {
+    fn sample(&mut self, db: f64, seconds: f64) -> Option<i32> {
+        let input = if db > -60.0 { 10.0_f64.powf(db.min(0.0) / 10.0) } else { 0.0 };
+        let weight = if seconds == 0.0 { 1.0 } else { (0.04 / seconds).min(1.0) };
+        self.power += weight * (input - self.power);
+        self.tick = (self.tick + 1) % 5;
+        (seconds == 0.0 || self.tick == 0).then(|| (10.0 * self.power.log10()).max(-60.0).round() as i32)
+    }
+}
+
+pub(crate) struct PeakReadout {
+    pub(crate) root: gtk::Box,
+    number: gtk::Label,
+    units: gtk::Label,
+    average: Cell<Average>,
+    level: Cell<i32>,
+}
+
+impl PeakReadout {
+    pub(crate) fn new() -> Self {
+        let root = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let number = gtk::Label::builder().label("−∞").css_classes(["heading-l"]).build();
+        let units = gtk::Label::builder().label("dBFS average").css_classes(["dim-label"]).build();
+        root.append(&number);
+        root.append(&units);
+        Self { root, number, units, average: Cell::default(), level: Cell::new(-60) }
+    }
+
+    pub(crate) fn sample(&self, db: f64) {
+        let mut average = self.average.get();
+        if let Some(level) = average.sample(db, prefs::peak_average()) {
+            self.display(level);
+        }
+        self.average.set(average);
+    }
+
+    pub(crate) fn clear(&self) {
+        self.average.set(Average::default());
+        self.display(-60);
+    }
+
+    fn display(&self, level: i32) {
+        if self.level.replace(level) != level {
+            if level <= -60 { self.number.set_label("−∞"); }
+            else { self.number.set_label(&level.to_string()); }
+        }
+    }
+
+    fn set_averaging(&self, on: bool) {
+        self.units.set_label(if on { "dBFS average" } else { "dBFS now" });
+    }
+}
+
+pub(crate) fn nav_text_row() -> adw::SwitchRow {
+    let row = adw::SwitchRow::builder()
+        .title("Text instead of icons in the top bar")
+        .active(prefs::nav_text())
+        .build();
+    row.connect_active_notify(|row| prefs::set_nav_text(row.is_active()));
+    row
+}
 
 /// Meter zone thresholds and colours (green → yellow → red), applied to every meter at once.
 fn meter_settings(ui: &Rc<Ui>, p: &adw::PreferencesPage) {
@@ -14,6 +82,28 @@ fn meter_settings(ui: &Rc<Ui>, p: &adw::PreferencesPage) {
         .description("Green is a normal level, yellow is getting hot, red is close to clipping.")
         .build();
     p.add(&g);
+    let history = adw::SwitchRow::builder().title("Level history").active(prefs::show_history()).build();
+    history.bind_property("active", &ui.level_history.card, "visible").sync_create().build();
+    history.connect_active_notify(|r| prefs::set_show_history(r.is_active()));
+    g.add(&history);
+    let average = adw::SpinRow::builder().title("Level number averaging (s)")
+        .subtitle("Time to smooth the monitor level number; 0 = off")
+        .adjustment(&gtk::Adjustment::new(prefs::peak_average(), 0.0, 5.0, 0.1, 0.5, 0.0))
+        .digits(1).build();
+    ui.peak_readout.set_averaging(average.value() > 0.0);
+    let weak = Rc::downgrade(ui);
+    average.connect_value_notify(move |r| {
+        prefs::set_peak_average(r.value());
+        if let Some(ui) = weak.upgrade() { ui.peak_readout.set_averaging(r.value() > 0.0); }
+    });
+    let (history_init, average_init) = (history.clone(), average.clone());
+    ui.write_access.connect_visible_notify(move |row| {
+        if !row.is_visible() {
+            history_init.set_active(prefs::show_history());
+            average_init.set_value(prefs::peak_average());
+        }
+    });
+    g.add(&average);
     let z = meter::zones();
     let redraw = {
         let u = ui.clone();
@@ -21,6 +111,7 @@ fn meter_settings(ui: &Rc<Ui>, p: &adw::PreferencesPage) {
             for (_, _, _, m) in u.meters.borrow().iter() {
                 m.area.queue_draw();
             }
+            u.level_history.card.queue_draw();
         }
     };
     let spin = |title: &str, value: f64| {
@@ -33,9 +124,16 @@ fn meter_settings(ui: &Rc<Ui>, p: &adw::PreferencesPage) {
     };
     let yellow = spin("Yellow from (dBFS)", z.yellow);
     let red = spin("Red from (dBFS)", z.red);
+    let resetting = Rc::new(Cell::new(false));
+    yellow.adjustment().set_upper(z.red);
+    red.adjustment().set_lower(z.yellow);
+    yellow.adjustment().bind_property("value", &red.adjustment(), "lower").build();
+    red.adjustment().bind_property("value", &yellow.adjustment(), "upper").build();
     for (row, is_red) in [(&yellow, false), (&red, true)] {
         let r = redraw.clone();
+        let resetting = resetting.clone();
         row.connect_value_notify(move |row| {
+            if resetting.get() { return; }
             let mut z = meter::zones();
             if is_red { z.red = row.value() } else { z.yellow = row.value() }
             meter::set_zones(z);
@@ -45,19 +143,39 @@ fn meter_settings(ui: &Rc<Ui>, p: &adw::PreferencesPage) {
     }
     let colours = adw::ActionRow::builder().use_markup(false).title("Colours").build();
     let dialog = gtk::ColorDialog::builder().with_alpha(false).build();
-    for i in 0..3 {
+    let buttons: [_; 3] = std::array::from_fn(|i| {
         let b = gtk::ColorDialogButton::builder().dialog(&dialog).rgba(&z.colours[i]).valign(gtk::Align::Center).build();
-        b.set_tooltip_text(Some(["Normal (green)", "Hot (yellow)", "Clipping (red)"][i]));
+        let label = ["Normal", "Hot", "Clipping"][i];
+        b.set_tooltip_text(Some(label));
+        b.update_property(&[gtk::accessible::Property::Label(label)]);
         let r = redraw.clone();
+        let resetting = resetting.clone();
         b.connect_rgba_notify(move |b| {
+            if resetting.get() { return; }
             let mut z = meter::zones();
             z.colours[i] = b.rgba();
             meter::set_zones(z);
             r();
         });
         colours.add_suffix(&b);
-    }
+        b
+    });
     g.add(&colours);
+    ui.write_access.connect_visible_notify(move |row| {
+        if row.is_visible() { return; }
+        let zones = prefs::meter_zones();
+        resetting.set(true);
+        yellow.adjustment().set_upper(0.0);
+        red.adjustment().set_lower(-60.0);
+        yellow.set_value(zones.yellow);
+        red.set_value(zones.red);
+        yellow.adjustment().set_upper(zones.red);
+        red.adjustment().set_lower(zones.yellow);
+        for (button, colour) in buttons.iter().zip(zones.colours) { button.set_rgba(&colour); }
+        resetting.set(false);
+        meter::set_zones(zones);
+        redraw();
+    });
 }
 
 pub(crate) fn write_confirmation(first_launch: bool) -> adw::AlertDialog {
@@ -129,12 +247,104 @@ pub(crate) fn write_access(demo: bool, forced: bool) -> adw::SwitchRow {
     row
 }
 
+fn writes_sensitive(ui: &Ui, widget: &impl IsA<gtk::Widget>) {
+    ui.write_access.bind_property("visible", widget, "sensitive")
+        .transform_to(|_, visible: bool| Some(!visible || idmix_core::session::writes_enabled()))
+        .sync_create().build();
+}
+
+fn sample_rate(ui: &Rc<Ui>, group: &adw::PreferencesGroup) {
+    let ctl = Ctl::SampleRate;
+    let choices = controls::SAMPLE_RATES;
+    let row = combo_row("Sample rate", choices);
+    writes_sensitive(ui, &row);
+    let weak = Rc::downgrade(ui);
+    row.connect_selected_notify(move |row| {
+        let Some(ui) = weak.upgrade() else { return };
+        if ui.updating.get() || !row.is_sensitive() { return; }
+        let Some(&(_, choice)) = choices.get(row.selected() as usize) else { return };
+        let current = ui.values.borrow().get(&ctl).copied().map(Value::as_int);
+        if current == Some(choice) { return; }
+        if ui.demo.get() {
+            ui.send(ctl, Value::Int(choice));
+        } else {
+            ui.updating.set(true);
+            row.set_selected(choices.iter().position(|&(_, v)| current == Some(v))
+                .map_or(gtk::INVALID_LIST_POSITION, |i| i as u32));
+            ui.updating.set(false);
+            let dialog = adw::AlertDialog::new(Some("Change sample rate?"),
+                Some("Changing the sample rate through PipeWire can briefly interrupt playback and recording."));
+            dialog.add_response("cancel", "Cancel");
+            dialog.add_response("change", "Change Sample Rate");
+            dialog.set_close_response("cancel");
+            dialog.set_default_response(Some("cancel"));
+            let weak = Rc::downgrade(&ui);
+            let connection = ui.shown_at.get();
+            dialog.connect_response(Some("change"), move |_, _| {
+                if let Some(ui) = weak.upgrade()
+                    && connection.is_some() && connection == ui.shown_at.get()
+                {
+                    ui.send(ctl, Value::Int(choice));
+                }
+            });
+            dialog.present(Some(row));
+        }
+    });
+    group.add(&row);
+    ui.bind(ctl, Binding::Combo(row, choices));
+}
+
+fn clock_source(ui: &Rc<Ui>, group: &adw::PreferencesGroup) {
+    let source = adw::ActionRow::builder().title("Clock source").build();
+    let lock = adw::ActionRow::builder().title("Optical clock").build();
+    let choices = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
+    let popover = gtk::Popover::builder().child(&choices).build();
+    let menu = gtk::MenuButton::builder().label("Choose").popover(&popover).valign(gtk::Align::Center).build();
+    menu.update_property(&[gtk::accessible::Property::Label("Choose clock source")]);
+    writes_sensitive(ui, &menu);
+    for &(name, code) in controls::CLOCK_SOURCES {
+        let button = gtk::Button::with_label(name);
+        if code == 1 {
+            lock.bind_property("subtitle", &button, "sensitive")
+                .transform_to(|_, subtitle: Option<String>| Some(subtitle.as_deref() == Some("Locked")))
+                .sync_create().build();
+            button.set_tooltip_text(Some("Optical is available only with a locked optical signal."));
+        }
+        let (weak, popover) = (Rc::downgrade(ui), popover.downgrade());
+        button.connect_clicked(move |_| {
+            if let Some(popover) = popover.upgrade() { popover.popdown(); }
+            if let Some(ui) = weak.upgrade()
+                && !ui.values.borrow().get(&Ctl::ClockSource).is_some_and(|v| v.as_int() == code)
+            {
+                ui.send(Ctl::ClockSource, Value::Int(code));
+            }
+        });
+        choices.append(&button);
+    }
+    source.add_suffix(&menu);
+    group.add(&source);
+    group.add(&lock);
+    ui.bind(Ctl::ClockSource, Binding::Info(source, |v| if v.as_int() == 1 { "Optical" } else { "Internal" }.to_owned()));
+    ui.bind(Ctl::DigitalLock, Binding::Info(lock, |v| if v.as_bool() { "Locked" } else { "No signal" }.to_owned()));
+}
+
 pub(crate) fn settings_page(ui: &Rc<Ui>) -> adw::PreferencesPage {
     let p = adw::PreferencesPage::new();
     let access = group(&p, "Device access");
     access.add(&ui.write_access);
     ui.write_access.bind_property("visible", &access, "visible").sync_create().build();
     let g = group(&p, "Device");
+    for (title, simulated, real) in [
+        ("Interface", "iD2 MK3 (simulated)", "iD2 MK3"),
+        ("Device writes", "Simulated · No hardware access",
+            if idmix_core::session::writes_enabled() { "Enabled" } else { "Read-only" }),
+    ] {
+        let row = adw::ActionRow::builder().title(title).build();
+        ui.write_access.bind_property("visible", &row, "subtitle")
+            .transform_to(move |_, visible: bool| Some(if visible { real } else { simulated }))
+            .sync_create().build();
+        g.add(&row);
+    }
     ui.hardware_settings.borrow_mut().push(g.clone());
     g.set_sensitive(false);
     g.add(&ui.serial);
@@ -156,17 +366,54 @@ pub(crate) fn settings_page(ui: &Rc<Ui>) -> adw::PreferencesPage {
     let button = ui.serial_reveal.clone();
     p.connect_unmap(move |_| button.set_active(false));
     g.add(&ui.firmware);
-    combo(ui, &g, "Sample rate (via PipeWire, briefly interrupts audio)", Ctl::SampleRate, controls::SAMPLE_RATES);
-    combo(ui, &g, "Clock source", Ctl::ClockSource, controls::CLOCK_SOURCES);
-    info(ui, &g, "Optical clock", Ctl::DigitalLock, |v| if v.as_bool() { "Locked" } else { "No signal" }.to_owned());
-    info(ui, &g, "Muted (volume knob press)", Ctl::GlobalMuteActive, |v| if v.as_bool() { "Yes" } else { "No" }.to_owned());
-    let g = group(&p, "Hardware");
+    for row in [&ui.serial, &ui.firmware] {
+        ui.write_access.bind_property("visible", row, "visible").sync_create().build();
+    }
+    let g = group(&p, "Clock and optical input");
     ui.hardware_settings.borrow_mut().push(g.clone());
     g.set_sensitive(false);
+    sample_rate(ui, &g);
+    clock_source(ui, &g);
     combo(ui, &g, "Optical input", Ctl::OpticalInMode, controls::OPTICAL_MODES);
+    let g = group(&p, "Front panel");
+    ui.hardware_settings.borrow_mut().push(g.clone());
+    g.set_sensitive(false);
     combo(ui, &g, "Front panel meters", Ctl::FrontMeterSource, controls::FRONT_METER_SOURCES);
     combo(ui, &g, "FN button", Ctl::FnAssign, controls::FN_ASSIGNMENTS);
     switch(ui, &g, "Volume knob press mutes", Ctl::GlobalMute);
+    info(ui, &g, "Global mute active", Ctl::GlobalMuteActive, |v| if v.as_bool() { "Yes" } else { "No" }.to_owned());
+    let g = group(&p, "Listening");
+    ui.hardware_settings.borrow_mut().push(g.clone());
+    g.set_sensitive(false);
+    scale(ui, &g, "Dim amount", Ctl::DimAmount, -15.0, 0.0);
+    combo(ui, &g, "Mono channel", Ctl::MonoChannel, controls::MONO_CHANNELS);
+    switch(ui, &g, "Mid/side", Ctl::MidSide);
+    combo(ui, &g, "Talkback source", Ctl::TalkbackSource, controls::TALKBACK_SOURCES);
+    switch(ui, &g, "Volume recall", Ctl::VolumeRecall);
+    for ctl in [Ctl::OpticalInMode, Ctl::FrontMeterSource, Ctl::FnAssign, Ctl::GlobalMute,
+        Ctl::DimAmount, Ctl::MonoChannel, Ctl::MidSide, Ctl::TalkbackSource, Ctl::VolumeRecall]
+    {
+        match ui.bindings.borrow().get(&ctl).and_then(|b| b.last()) {
+            Some(Binding::Combo(row, _)) => writes_sensitive(ui, row),
+            Some(Binding::Switch(row)) => writes_sensitive(ui, row),
+            Some(Binding::Scale(scale)) => writes_sensitive(ui, scale),
+            _ => {}
+        }
+    }
+    let g = group(&p, "Appearance");
+    let mode = adw::ComboRow::builder().title("Mode")
+        .model(&gtk::StringList::new(&["System", "Light", "Dark"]))
+        .selected(prefs::appearance()).build();
+    mode.connect_selected_notify(|row| prefs::set_appearance(row.selected()));
+    let (theme, nav) = (mode.clone(), ui.nav_text.clone());
+    ui.write_access.connect_visible_notify(move |row| {
+        if !row.is_visible() {
+            theme.set_selected(prefs::appearance());
+            nav.set_active(prefs::nav_text());
+        }
+    });
+    g.add(&mode);
+    g.add(&ui.nav_text);
     meter_settings(ui, &p);
     let g = group(&p, "Faders and knobs");
     g.add(&adw::ActionRow::builder()
@@ -230,6 +477,16 @@ pub(crate) fn settings_page(ui: &Rc<Ui>) -> adw::PreferencesPage {
     g.add(&when);
     g.add(&modifier);
     g.add(&step);
+    ui.write_access.connect_visible_notify(move |access| {
+        if !access.is_visible() {
+            let wheel = prefs::fader_wheel();
+            jump.set_active(prefs::fader_jump());
+            targets.set_selected(wheel.targets);
+            when.set_selected(u32::from(wheel.require_key));
+            modifier.set_selected(wheel.key);
+            step.set_selected(wheel.step);
+        }
+    });
     let g = group(&p, "idmix");
     let hold = adw::SpinRow::builder()
         .use_markup(false)
@@ -261,6 +518,29 @@ pub(crate) fn settings_page(ui: &Rc<Ui>) -> adw::PreferencesPage {
         }
     });
     g.add(&row);
+    ui.write_access.connect_visible_notify(move |access| {
+        if !access.is_visible() {
+            hold.set_value(prefs::phantom_hold());
+            let sync = prefs::sync();
+            row.set_selected(prefs::SyncPref::ALL.iter().position(|e| e.0 == sync).unwrap_or(0) as u32);
+        }
+    });
     p
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Average;
+
+    #[test]
+    fn level_number_averages_power_and_off_reads_the_current_sample() {
+        let mut average = Average::default();
+        for _ in 0..4 {
+            assert_eq!(average.sample(0.0, 1.0), None);
+        }
+        assert_eq!(average.sample(0.0, 1.0), Some(-7));
+        assert_eq!(average.sample(-35.0, 0.0), Some(-35));
+        assert_eq!(average.sample(f64::NEG_INFINITY, 0.0), Some(-60));
+    }
 }
 

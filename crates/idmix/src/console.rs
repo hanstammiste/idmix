@@ -10,7 +10,7 @@ use idmix_core::session::Event;
 use crate::{Binding, MeterGroup, Ui, dynamics, hpf, knob, prefs, signalmap, taper, wheel};
 use crate::smartgain_ui::smartgain_settings;
 use crate::ui::processing_controls;
-use crate::widgets::{combo, group_in, knob, meter_widget, phantom_label, scale, slider, switch};
+use crate::widgets::{combo, combo_row, group_in, knob, meter_widget, phantom_label, scale, slider, switch};
 
 /// 48V phantom power: turning it on needs the button held (time set in Settings), so a
 /// stray click can't send 48V into a mic that can't take it. Turning it off is a plain click.
@@ -46,10 +46,18 @@ fn phantom(ui: &Rc<Ui>, a: u8) -> gtk::Button {
     let timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
     let held = Rc::new(Cell::new(false));
 
+    let keyboard = Rc::new(Cell::new(false));
+    button.update_property(&[
+        gtk::accessible::Property::Label("48-volt phantom power"),
+        gtk::accessible::Property::Description("Hold Space to turn on. Press Space to turn off."),
+    ]);
     let press = gtk::GestureClick::new();
+    press.set_button(1);
     press.set_propagation_phase(gtk::PropagationPhase::Capture);
-    let (u, o, t, h, l, f, ar) = (ui.clone(), on.clone(), timer.clone(), held.clone(), label.clone(), fill.clone(), area.clone());
-    press.connect_pressed(move |_, _, _, _| {
+    let (u, o, t, h, l, f, ar, b) = (ui.clone(), on.clone(), timer.clone(), held.clone(), label.clone(), fill.clone(), area.clone(), button.downgrade());
+    let pending = timer.clone();
+    let begin = move || {
+        if t.borrow().is_some() { return; }
         h.set(false);
         let secs = prefs::phantom_hold();
         if o.get() || secs <= 0.0 {
@@ -66,14 +74,23 @@ fn phantom(ui: &Rc<Ui>, a: u8) -> gtk::Button {
             a.queue_draw();
             glib::ControlFlow::Continue
         });
-        let (u, h, t2, l, f) = (u.clone(), h.clone(), t.clone(), l.clone(), f.clone());
+        let (u, h, t2, l, f, b) = (u.clone(), h.clone(), t.clone(), l.clone(), f.clone(), b.clone());
         *t.borrow_mut() = Some(glib::timeout_add_local_once(std::time::Duration::from_secs_f64(secs), move || {
             t2.borrow_mut().take();
+            if b.upgrade().is_none_or(|b| !b.is_mapped() || !b.is_sensitive()) {
+                f.set(0.0);
+                l.set_label(phantom_label(false));
+                return;
+            }
             h.set(true);
             f.set(1.0);
             l.set_label(phantom_label(true));
             u.send(ctl, Value::Bool(true));
         }));
+    };
+    let (start, k) = (begin.clone(), keyboard.clone());
+    press.connect_pressed(move |_, _, _, _| {
+        if !k.get() { start(); }
     });
     let (o, t, l, f, ar) = (on.clone(), timer.clone(), label.clone(), fill.clone(), area.clone());
     let cancel = move || {
@@ -84,14 +101,50 @@ fn phantom(ui: &Rc<Ui>, a: u8) -> gtk::Button {
             l.set_label(phantom_label(o.get()));
         }
     };
-    let c = cancel.clone();
-    press.connect_released(move |_, _, _, _| c());
-    let c = cancel.clone();
-    press.connect_cancel(move |_, _| c());
+    let (c, k) = (cancel.clone(), keyboard.clone());
+    press.connect_released(move |_, _, _, _| { if !k.get() { c(); } });
+    let (c, k) = (cancel.clone(), keyboard.clone());
+    press.connect_cancel(move |_, _| { if !k.get() { c(); } });
     button.add_controller(press);
     let motion = gtk::EventControllerMotion::new();
-    motion.connect_leave(move |_| cancel());
+    let (c, k) = (cancel.clone(), keyboard.clone());
+    motion.connect_leave(move |_| { if !k.get() { c(); } });
     button.add_controller(motion);
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let k = keyboard.clone();
+    keys.connect_key_pressed(move |_, key, _, _| {
+        if key != gtk::gdk::Key::space { return glib::Propagation::Proceed; }
+        if !k.get() && pending.borrow().is_none() {
+            k.set(true);
+            begin();
+        }
+        glib::Propagation::Stop
+    });
+    let (c, k, b) = (cancel.clone(), keyboard.clone(), button.downgrade());
+    keys.connect_key_released(move |_, key, _, _| {
+        if key == gtk::gdk::Key::space && k.replace(false) {
+            c();
+            if let Some(b) = b.upgrade() { b.emit_clicked(); }
+        }
+    });
+    button.add_controller(keys);
+    let focus = gtk::EventControllerFocus::new();
+    let (c, k) = (cancel.clone(), keyboard.clone());
+    focus.connect_leave(move |_| { if k.replace(false) { c(); } });
+    button.add_controller(focus);
+    let abort = move || {
+        keyboard.set(false);
+        cancel();
+    };
+    let c = abort.clone();
+    button.connect_unmap(move |_| c());
+    button.connect_realize(move |b| {
+        if let Some(window) = b.root().and_downcast::<gtk::Window>() {
+            let c = abort.clone();
+            window.connect_is_active_notify(move |w| { if !w.is_active() { c(); } });
+        }
+    });
 
     let (u, o, l) = (ui.clone(), on.clone(), label.clone());
     button.connect_clicked(move |_| {
@@ -125,6 +178,10 @@ fn loopback_route(ui: &Rc<Ui>) -> gtk::Box {
     row.append(&gtk::Label::builder().label("Loopback").xalign(0.0).hexpand(true).css_classes(["heading-l"]).build());
     let source = gtk::DropDown::from_strings(&["Main Mix", "Mix A", "Mix B", "Virtual Thru"]);
     let pair = gtk::DropDown::from_strings(&["Virtual 1+2", "Virtual 3+4", "Virtual 5+6"]);
+    source.add_css_class("output-source");
+    source.update_property(&[gtk::accessible::Property::Label("Loopback source")]);
+    pair.add_css_class("output-source");
+    pair.update_property(&[gtk::accessible::Property::Label("Loopback Virtual pair")]);
     pair.set_selected(((ui.mixer.loopback_virtual() - 12) / 2) as u32);
     pair.set_tooltip_text(Some("Remembered even while Main Mix, Mix A or Mix B feeds Loopback"));
     let u = ui.clone();
@@ -134,12 +191,14 @@ fn loopback_route(ui: &Rc<Ui>) -> gtk::Box {
         u.send(Ctl::Route(6), Value::Int(value));
         u.send(Ctl::Route(7), Value::Int(value + 1));
     });
-    let (u, s) = (ui.clone(), source.clone());
+    let (u, s) = (ui.clone(), source.downgrade());
     pair.connect_selected_notify(move |p| {
         if u.updating.get() || p.selected() > 2 { return; }
         let value = 12 + 2 * p.selected() as i32;
         u.mixer.remember_loopback_virtual(value);
-        if s.selected() == 3 {
+        let selected = s.upgrade().map(|s| s.selected());
+        let left = u.values.borrow().get(&Ctl::Route(6)).map(|v| v.as_int());
+        if selected == Some(3) || (selected == Some(gtk::INVALID_LIST_POSITION) && matches!(left, Some(12 | 14 | 16))) {
             u.send(Ctl::Route(6), Value::Int(value));
             u.send(Ctl::Route(7), Value::Int(value + 1));
         }
@@ -147,55 +206,145 @@ fn loopback_route(ui: &Rc<Ui>) -> gtk::Box {
     row.append(&source);
     col.append(&row);
     col.append(&pair);
-    ui.bind(Ctl::Route(6), Binding::Loopback(source, pair));
+    let status = gtk::Label::builder().xalign(0.0).wrap(true).max_width_chars(24).css_classes(["dim-label-s"]).visible(false).build();
+    col.append(&status);
+    let refresh = Rc::new(move |u: &Ui, _: Value| {
+        let sides = read_route(u, 6);
+        let selected = match stereo_left(sides) {
+            Some(39) => 0,
+            Some(30) => 1,
+            Some(32) => 2,
+            Some(12 | 14 | 16) => 3,
+            _ => gtk::INVALID_LIST_POSITION,
+        };
+        source.set_selected(selected);
+        pair.set_selected(((u.mixer.loopback_virtual() - 12) / 2) as u32);
+        let other = selected == gtk::INVALID_LIST_POSITION && sides.iter().all(Option::is_some);
+        status.set_visible(other);
+        if let [Some(l), Some(r)] = sides && other {
+            status.set_label(&format!("L: {} · R: {}", side_title(3, l), side_title(3, r)));
+        }
+    });
+    ui.bind(Ctl::Route(6), Binding::Refresh(refresh.clone()));
+    ui.bind(Ctl::Route(7), Binding::Refresh(refresh));
     col
 }
 
-/// Stereo route: writes the left destination and left + 1 to the right one.
-fn route(ui: &Rc<Ui>, title: &str, pair: u8) -> gtk::Box {
+fn read_route(ui: &Ui, dest: u8) -> [Option<i32>; 2] {
+    let values = ui.values.borrow();
+    [dest, dest + 1].map(|d| values.get(&Ctl::Route(d)).map(|v| v.as_int()))
+}
+
+fn stereo_left([left, right]: [Option<i32>; 2]) -> Option<i32> {
+    left.filter(|l| right == Some(l + 1))
+}
+
+fn route_title(pair: u8, title: &'static str, left: i32) -> &'static str {
+    match (pair, left) {
+        (2, 12) => "Host 1+2 (direct)",
+        (0..=2, 39 | 43) => "Main Mix",
+        _ => title,
+    }
+}
+
+fn side_title(pair: u8, code: i32) -> String {
+    for &(title, left) in controls::route_choices(pair) {
+        if code == left || code == left + 1 {
+            return format!("{} · {}", route_title(pair, title, left), if code == left { "L" } else { "R" });
+        }
+    }
+    format!("Source {code}")
+}
+
+struct PhysicalRoute {
+    button: gtk::MenuButton,
+    picks: [gtk::DropDown; 3],
+    pair: u8,
+    title: &'static str,
+}
+
+impl PhysicalRoute {
+    fn refresh(&self, ui: &Ui) {
+        let sides = read_route(ui, 2 * self.pair);
+        let choices = controls::route_choices(self.pair);
+        let stereo = stereo_left(sides).and_then(|l| choices.iter().position(|c| c.1 == l));
+        self.picks[0].set_selected(stereo.map_or(gtk::INVALID_LIST_POSITION, |i| i as u32));
+        for (pick, code) in self.picks[1..].iter().zip(sides) {
+            let selected = choices.iter().flat_map(|&(_, left)| [left, left + 1]).position(|v| Some(v) == code);
+            pick.set_selected(selected.map_or(gtk::INVALID_LIST_POSITION, |i| i as u32));
+        }
+        let label = stereo.map(|i| route_title(self.pair, choices[i].0, choices[i].1));
+        self.button.set_label(label.unwrap_or(if sides.iter().all(Option::is_some) { "L / R" } else { "Source" }));
+        let describe = |code: Option<i32>| code.map_or_else(|| "—".to_owned(), |c| side_title(self.pair, c));
+        let summary = format!("{} source: Left {}, Right {}", self.title, describe(sides[0]), describe(sides[1]));
+        self.button.set_tooltip_text(Some(&summary));
+        self.button.update_property(&[gtk::accessible::Property::Label(&summary)]);
+    }
+}
+
+fn route(ui: &Rc<Ui>, title: &'static str, pair: u8) -> gtk::Box {
     let choices = controls::route_choices(pair);
     let row = gtk::Box::builder().spacing(8).build();
     row.append(&gtk::Label::builder().label(title).xalign(0.0).hexpand(true).css_classes(["heading-l"]).build());
-    let model = gtk::StringList::new(&[]);
-    for &(label, _) in choices { model.append(label); }
-    let source = gtk::DropDown::builder().model(&model).css_classes(["output-source"]).build();
-    source.set_tooltip_text(Some(&format!("{title} source")));
-    let u = ui.clone();
-    source.connect_selected_notify(move |source| {
-        if u.updating.get() { return; }
-        let Some(&(label, value)) = choices.get(source.selected() as usize) else { return };
-        let previous = u.values.borrow().get(&Ctl::Route(2 * pair)).copied();
-        if previous.is_some_and(|v| v.as_int() == value) { return; }
-        if pair < 3 && label.starts_with("Virtual Thru") {
-            // Keep the displayed route unchanged until the user accepts the loudness warning.
+    let stereo = gtk::StringList::new(&[]);
+    let sides = gtk::StringList::new(&[]);
+    for &(label, left) in choices {
+        stereo.append(route_title(pair, label, left));
+        sides.append(&side_title(pair, left));
+        sides.append(&side_title(pair, left + 1));
+    }
+    let layout = gtk::Grid::builder().row_spacing(6).column_spacing(12).build();
+    let popover = gtk::Popover::builder().child(&layout).build();
+    let button = gtk::MenuButton::builder().label("Source").popover(&popover).css_classes(["output-source"]).build();
+    let picks = [&stereo, &sides, &sides].map(|model| gtk::DropDown::builder().model(model)
+        .selected(gtk::INVALID_LIST_POSITION).hexpand(true).css_classes(["output-source"]).build());
+    row.append(&button);
+    let route = Rc::new(PhysicalRoute { button, picks, pair, title });
+    for (i, (pick, label)) in route.picks.iter().zip(["Stereo", "Left", "Right"]).enumerate() {
+        layout.attach(&gtk::Label::builder().label(label).xalign(0.0).build(), 0, i as i32, 1, 1);
+        layout.attach(pick, 1, i as i32, 1, 1);
+        pick.update_property(&[gtk::accessible::Property::Label(&format!("{title} {label} source"))]);
+        let (u, r, p) = (Rc::downgrade(ui), Rc::downgrade(&route), popover.downgrade());
+        pick.connect_selected_notify(move |pick| {
+            let (Some(u), Some(r), Some(p)) = (u.upgrade(), r.upgrade(), p.upgrade()) else { return };
+            if u.updating.get() { return; }
+            let selected = pick.selected() as usize;
+            let stereo = i == 0;
+            let Some(&(_, left)) = choices.get(if stereo { selected } else { selected / 2 }) else { return };
+            let code = left + if stereo { 0 } else { (selected % 2) as i32 };
+            let dest = 2 * pair + if stereo { 0 } else { (i - 1) as u8 };
+            let current = read_route(&u, 2 * pair);
+            if (if stereo { stereo_left(current) } else { current[i - 1] }) == Some(code) { return; }
+            // Reflect readback, not a pending choice the user may still cancel.
             u.updating.set(true);
-            source.set_selected(previous.and_then(|v| choices.iter().position(|c| c.1 == v.as_int()))
-                .map_or(gtk::INVALID_LIST_POSITION, |i| i as u32));
+            r.refresh(&u);
             u.updating.set(false);
-            let dialog = adw::AlertDialog::builder()
-                .heading("Enable Virtual Thru?")
-                .body("Direct computer playback bypasses the monitor level and listening controls and may be unexpectedly loud. Lower the playback level before continuing.")
-                .default_response("cancel").close_response("cancel").build();
-            dialog.add_response("cancel", "Cancel");
-            dialog.add_response("continue", "Enable Virtual Thru");
-            let (u, confirmed_source) = (u.clone(), source.clone());
-            dialog.connect_response(None, move |_, response| {
-                if response == "continue" {
-                    u.updating.set(true);
-                    confirmed_source.set_selected(choices.iter().position(|c| c.1 == value).unwrap() as u32);
-                    u.updating.set(false);
-                    u.send(Ctl::Route(2 * pair), Value::Int(value));
-                    u.send(Ctl::Route(2 * pair + 1), Value::Int(value + 1));
-                }
-            });
-            dialog.present(Some(source));
-        } else {
-            u.send(Ctl::Route(2 * pair), Value::Int(value));
-            u.send(Ctl::Route(2 * pair + 1), Value::Int(value + 1));
-        }
-    });
-    row.append(&source);
-    ui.bind(Ctl::Route(2 * pair), Binding::DropDown(source, choices));
+            let connection = u.shown_at.get();
+            let apply = move || {
+                if connection.is_none() || u.shown_at.get() != connection { return; }
+                u.send(Ctl::Route(dest), Value::Int(code));
+                if stereo { u.send(Ctl::Route(dest + 1), Value::Int(code + 1)); }
+            };
+            if (12..=17).contains(&code) {
+                p.popdown();
+                let dialog = adw::AlertDialog::builder()
+                    .heading("Enable direct playback?")
+                    .body("Direct computer playback bypasses the monitor level and listening controls and may be unexpectedly loud. Lower the playback level before continuing.")
+                    .default_response("cancel").close_response("cancel").build();
+                dialog.add_response("cancel", "Cancel");
+                dialog.add_response("continue", "Enable direct playback");
+                dialog.connect_response(None, move |_, response| {
+                    if response == "continue" { apply(); }
+                });
+                dialog.present(Some(&r.button));
+            } else {
+                apply();
+            }
+        });
+    }
+    let refresh = Rc::new(move |ui: &Ui, _: Value| route.refresh(ui));
+    ui.bind(Ctl::Route(2 * pair), Binding::Refresh(refresh.clone()));
+    ui.bind(Ctl::Route(2 * pair + 1), Binding::Refresh(refresh));
     row
 }
 
@@ -284,6 +433,24 @@ fn output_fader(ui: &Rc<Ui>, title: &str, outputs: &'static [u8], meters: &[usiz
     col
 }
 
+fn reference_level(ui: &Rc<Ui>) -> gtk::MenuButton {
+    let rows = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).width_request(330).build();
+    let group = group_in(&rows, "");
+    knob(ui, &group, "Reference level", Ctl::ReferenceLevel, (controls::FLOOR_DB, 0.0, 0.1),
+        |db| format!("{} dB", taper::text(db, 1)));
+    rows.append(&gtk::Label::builder().label("Press Reference to jump to this level. Press it again to return.")
+        .wrap(true).max_width_chars(36).xalign(0.0).css_classes(["dim-label-s"]).build());
+    let button = gtk::MenuButton::builder().label("Set level").css_classes(["output-source"])
+        .tooltip_text("Set reference level").popover(&gtk::Popover::builder().child(&rows).build()).build();
+    let b = button.clone();
+    ui.bind(Ctl::ReferenceLevel, Binding::Refresh(Rc::new(move |_, value| {
+        let level = format!("{} dB", taper::text(value.as_f64(), 1));
+        b.set_label(&level);
+        b.update_property(&[gtk::accessible::Property::Label(&format!("Set reference level: {level}"))]);
+    })));
+    button
+}
+
 fn monitor_row(ui: &Rc<Ui>, header: &gtk::Box) -> gtk::Box {
     let top = gtk::Box::new(gtk::Orientation::Horizontal, 16);
 
@@ -291,9 +458,12 @@ fn monitor_row(ui: &Rc<Ui>, header: &gtk::Box) -> gtk::Box {
     let left = gtk::Box::new(gtk::Orientation::Horizontal, 16);
     left.set_hexpand(true);
     let fader = slider(0.0, 100.0, 0.5);
+    fader.update_property(&[gtk::accessible::Property::Label("Monitor level")]);
+    fader.set_tooltip_text(Some("Drag to adjust · Alt-scroll or arrow keys for 1 dB steps"));
     fader.set_orientation(gtk::Orientation::Vertical);
     fader.set_inverted(true);
     fader.add_css_class("fader");
+    fader.update_property(&[gtk::accessible::Property::Label("Monitor level")]);
     fader.set_size_request(-1, 96);
     fader.set_vexpand(true);
     taper::marks(&fader, 0.0);
@@ -318,13 +488,14 @@ fn monitor_row(ui: &Rc<Ui>, header: &gtk::Box) -> gtk::Box {
     let keys = gtk::Box::builder().spacing(8).homogeneous(true).valign(gtk::Align::End).vexpand(true).build();
     keys.append(&key(ui, "Mute", Ctl::MonitorMute));
     keys.append(&key(ui, "Dim", Ctl::Dim));
-    for w in [title.upcast_ref::<gtk::Widget>(), number.upcast_ref(), ui.monitor_lit.upcast_ref(), keys.upcast_ref()] {
+    for w in [title.upcast_ref::<gtk::Widget>(), number.upcast_ref(), ui.peak_readout.root.upcast_ref(), ui.monitor_lit.upcast_ref(), keys.upcast_ref()] {
         info.append(w);
     }
     let fader_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     fader_row.append(&fader);
-    for i in 0..2 {
-        let m = meter_widget(ui, MeterGroup::Outputs, i, i, gtk::Orientation::Vertical);
+    for (i, label) in ["Monitor left output", "Monitor right output"].into_iter().enumerate() {
+        let m = meter_widget(ui, MeterGroup::Monitor, i, i, gtk::Orientation::Vertical);
+        m.set_tooltip_text(Some(label));
         m.set_content_height(96);
         fader_row.append(&m);
     }
@@ -336,9 +507,22 @@ fn monitor_row(ui: &Rc<Ui>, header: &gtk::Box) -> gtk::Box {
     top.append(&left);
     let listening = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).hexpand(true).build();
     let g = group_in(&listening, "Listening");
-    combo(ui, &g, "Source", Ctl::MonitorSource, controls::MONITOR_SOURCES);
+    let source = combo_row("Main speakers", controls::MONITOR_SOURCES);
+    let u = ui.clone();
+    source.connect_selected_notify(move |s| {
+        if let Some(&(_, code)) = controls::MONITOR_SOURCES.get(s.selected() as usize) {
+            u.send(Ctl::MonitorSource, Value::Int(code));
+        }
+    });
+    let row = source.clone();
+    ui.bind(Ctl::AltSpeakers, Binding::Refresh(Rc::new(move |_, value| {
+        row.set_title(if value.as_bool() { "ALT speakers" } else { "Main speakers" });
+    })));
+    ui.mixer.set_audition_source_row(&source);
+    g.add(&source);
+    ui.bind(Ctl::MonitorSource, Binding::Combo(source, controls::MONITOR_SOURCES));
     let toggles = gtk::Box::builder().spacing(6).homogeneous(true).build();
-    for (name, ctl) in [("Reference", Ctl::Reference), ("Talk", Ctl::TalkbackOn), ("Mono", Ctl::Mono)] {
+    for (name, ctl) in [("Mono", Ctl::Mono), ("Talk", Ctl::TalkbackOn)] {
         let b = key(ui, name, ctl);
         b.add_css_class("key-s");
         toggles.append(&b);
@@ -348,6 +532,13 @@ fn monitor_row(ui: &Rc<Ui>, header: &gtk::Box) -> gtk::Box {
     alt.set_tooltip_text(Some("Monitor on the ALT speakers (outputs 3–4) instead of Main. Set the ALT output's source to ALT first."));
     toggles.append(&alt);
     listening.append(&toggles);
+    let reference = gtk::Box::builder().spacing(6).build();
+    let reference_key = key(ui, "Reference", Ctl::Reference);
+    reference_key.add_css_class("key-s");
+    reference_key.set_tooltip_text(Some("Jump to the reference level. Press again to return to the previous level."));
+    reference.append(&reference_key);
+    reference.append(&reference_level(ui));
+    listening.append(&reference);
     top.append(&listening);
     top.append(&ui.level_history.card);
 
@@ -385,12 +576,19 @@ fn output_meters_button(ui: &Rc<Ui>) -> gtk::Button {
             let stereo = gtk::Box::builder().spacing(6).homogeneous(true).vexpand(true).build();
             for side in 0..2 {
                 let i = pair * 2 + side;
-                let bar = meter_widget(&u, MeterGroup::Outputs, i, i, gtk::Orientation::Vertical);
-                bar.set_content_height(280);
-                bar.set_hexpand(true);
-                bar.set_vexpand(true);
-                bar.set_tooltip_text(Some(if side == 0 { "Left" } else { "Right" }));
-                stereo.append(&bar);
+                let lane = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
+                let channel = if side == 0 { "L" } else { "R" };
+                let db = gtk::Label::builder().label("—").width_chars(6).css_classes(["output-value"]).build();
+                let meter = crate::meter::Meter::new(gtk::Orientation::Vertical).with_readout(&db);
+                meter.area.set_content_height(250);
+                meter.area.set_hexpand(true);
+                meter.area.set_vexpand(true);
+                meter.area.set_tooltip_text(Some(&format!("{title} {channel}")));
+                lane.append(&meter.area);
+                lane.append(&gtk::Label::builder().label(channel).css_classes(["small-label"]).build());
+                lane.append(&db);
+                stereo.append(&lane);
+                u.meters.borrow_mut().push((MeterGroup::Outputs, i, i, meter));
             }
             column.append(&stereo);
             bars.append(&column);
@@ -408,15 +606,27 @@ fn output_meters_button(ui: &Rc<Ui>) -> gtk::Button {
         header.pack_start(&dock);
         content.append(&header);
         content.append(&bars);
+        content.append(&gtk::Label::builder().label("dBFS").css_classes(["dim-label-s"]).margin_bottom(12).build());
         detached.present();
         *window.borrow_mut() = Some(detached);
     });
     button
 }
 
-fn outputs_row(ui: &Rc<Ui>) -> gtk::Box {
-    let cols = gtk::Box::builder().spacing(16).build();
-    for (pair, title) in ["Main", "ALT", "Phones", "Loopback"].iter().enumerate() {
+fn outputs_row(ui: &Rc<Ui>) -> (gtk::Box, Vec<gtk::Box>) {
+    // At narrow widths wrap complete strips; the Console already scrolls vertically.
+    let cols = gtk::FlowBox::builder().column_spacing(16).row_spacing(12)
+        .selection_mode(gtk::SelectionMode::None).min_children_per_line(3)
+        .max_children_per_line(6).hexpand(true).vexpand(true).build();
+    let mut targets = Vec::with_capacity(4);
+    for (pair, title) in ["Main", "ALT", "Phones", "Loopback"].into_iter().enumerate() {
+        if pair == 3 {
+            for mix in [1, 2] {
+                cols.append(&ui.mixer.master_column(mix, &|a, b| {
+                    meter_widget(ui, MeterGroup::Mixes, a, b, gtk::Orientation::Vertical)
+                }));
+            }
+        }
         let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).hexpand(true).vexpand(true).css_classes(["console-output"]).build();
         col.append(&if pair == 3 { loopback_route(ui) } else { route(ui, title, pair as u8) });
         let faders = gtk::Box::builder().spacing(12).homogeneous(true).vexpand(true).build();
@@ -434,8 +644,11 @@ fn outputs_row(ui: &Rc<Ui>) -> gtk::Box {
         }
         col.append(&faders);
         cols.append(&col);
+        targets.push(col);
     }
-    cols
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    row.append(&cols);
+    (row, targets)
 }
 
 /// Compact preamp controls; the surrounding viewport keeps their minimum out of row sizing.
@@ -541,6 +754,21 @@ fn channel_panel(ui: &Rc<Ui>, a: u8) -> gtk::Box {
     panel
 }
 
+fn optical_panel(ui: &Rc<Ui>, a: u8, stereo: bool) -> gtk::Box {
+    let title = if stereo {
+        format!("Dig {} & {}", a - controls::MIC_INPUTS + 1, a - controls::MIC_INPUTS + 2)
+    } else { controls::input_name(a) };
+    let panel = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8)
+        .width_request(180).valign(gtk::Align::Start).css_classes(["channel", "strip"]).build();
+    panel.append(&gtk::Label::builder().label(title).xalign(0.0).css_classes(["small-label"]).build());
+    let mute = key(ui, "Input mute", Ctl::InMute(a));
+    mute.set_tooltip_text(Some("Mute this hardware input before all mixes"));
+    panel.append(&mute);
+    panel.append(&gtk::Label::builder().label("Optical inputs have no analogue preamp. Open FX for digital processing.")
+        .wrap(true).max_width_chars(23).xalign(0.0).css_classes(["dim-label-s"]).build());
+    panel
+}
+
 fn processing(ui: &Rc<Ui>, a: u8) -> gtk::Box {
     let panel = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6)
         .width_request(924).hexpand(false).valign(gtk::Align::Start).css_classes(["fx-panel", "strip"]).build();
@@ -568,6 +796,12 @@ fn processing(ui: &Rc<Ui>, a: u8) -> gtk::Box {
     mute.set_tooltip_text(Some("Mute this hardware input before all mixes"));
     header.append(&mute);
     panel.append(&header);
+    let limit = gtk::Label::builder().label("Input effects are unavailable above 96 kHz.")
+        .xalign(0.0).css_classes(["dim-label-s"]).build();
+    let unavailable = |v: Value| v.as_int() > 96_000;
+    limit.set_visible(ui.values.borrow().get(&Ctl::SampleRate).copied().is_some_and(unavailable));
+    panel.append(&limit);
+    ui.bind(Ctl::SampleRate, Binding::Refresh(Rc::new(move |_, v| limit.set_visible(unavailable(v)))));
     let body = gtk::Box::builder().spacing(12).vexpand(true).build();
     let compressor = gtk::Box::builder().orientation(gtk::Orientation::Vertical).width_request(312).build();
     compressor.append(&dynamics::panel(ui, a));
@@ -586,15 +820,16 @@ fn inputs_row(ui: &Rc<Ui>, wheel_host: &gtk::Box, header: &gtk::Box) -> gtk::Box
     let (row, reverb, selector) = ui.mixer.page(
         wheel_host,
         &|a, b| meter_widget(ui, MeterGroup::Inputs, a, b, gtk::Orientation::Vertical),
-        &|a, b| meter_widget(ui, MeterGroup::Mixes, a, b, gtk::Orientation::Vertical),
         &|inputs, container| {
             let mic = inputs[0] < controls::MIC_INPUTS as usize;
             let controls = gtk::Box::builder().orientation(if mic { gtk::Orientation::Vertical } else { gtk::Orientation::Horizontal }).spacing(2).height_request(20).halign(gtk::Align::Center).build();
             for &i in inputs.iter().filter(|&&i| i < controls::INPUTS as usize && (mic || inputs.len() == 1 || i.is_multiple_of(2))) {
                 let buttons = gtk::Box::builder().spacing(2).halign(gtk::Align::Center).build();
-                if i < controls::MIC_INPUTS as usize {
-                    let b = gtk::ToggleButton::builder().label(format!("Pre {}", i + 1)).css_classes(["strip-tool"]).build();
-                    let panel = channel_panel(ui, i as u8);
+                let stereo = !mic && inputs.len() == 2;
+                {
+                    let pre = if mic { format!("Pre {}", i + 1) } else { "Pre".to_owned() };
+                    let b = gtk::ToggleButton::builder().label(pre).tooltip_text("Input controls").css_classes(["strip-tool"]).build();
+                    let panel = if mic { channel_panel(ui, i as u8) } else { optical_panel(ui, i as u8, stereo) };
                     let viewport = gtk::ScrolledWindow::builder().child(&panel).width_request(180).min_content_height(340)
                         .hscrollbar_policy(gtk::PolicyType::Never).vscrollbar_policy(gtk::PolicyType::Automatic)
                         .propagate_natural_height(false).vexpand(true).build();
@@ -606,7 +841,6 @@ fn inputs_row(ui: &Rc<Ui>, wheel_host: &gtk::Box, header: &gtk::Box) -> gtk::Box
                     });
                     buttons.append(&b);
                 }
-                let stereo = !mic && inputs.len() == 2;
                 let label = if mic || stereo { "FX" } else if i.is_multiple_of(2) { "FX L" } else { "FX R" };
                 let b = gtk::ToggleButton::builder().label(label).css_classes(["strip-tool"]).build();
                 let slot = gtk::ScrolledWindow::builder().width_request(924).min_content_height(340).hexpand(false).vexpand(true)
@@ -640,6 +874,7 @@ pub(crate) fn console_page(ui: &Rc<Ui>) -> gtk::Stack {
     let board = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(0).vexpand(true)
         .margin_start(12).margin_end(12).margin_bottom(16).build();
     let mut rows = Vec::new();
+    let mut outputs = Vec::new();
     for label in ["INPUTS", "OUTPUTS", "MONITOR"] {
         let header = gtk::Box::builder().spacing(12).css_classes(["console-header"]).build();
         header.append(&gtk::Label::builder().label(label).xalign(0.0).css_classes(["small-label"]).build());
@@ -647,8 +882,11 @@ pub(crate) fn console_page(ui: &Rc<Ui>) -> gtk::Stack {
             .hexpand(true).valign(gtk::Align::Center).build());
         let row = gtk::Box::builder().css_classes(["console-row"]).build();
         let content = if label == "INPUTS" { inputs_row(ui, &row, &header) }
-            else if label == "OUTPUTS" { outputs_row(ui) }
-            else { monitor_row(ui, &header) };
+            else if label == "OUTPUTS" {
+                let (content, targets) = outputs_row(ui);
+                outputs = targets;
+                content
+            } else { monitor_row(ui, &header) };
         if label == "OUTPUTS" {
             header.append(&output_meters_button(ui));
         }
@@ -660,13 +898,28 @@ pub(crate) fn console_page(ui: &Rc<Ui>) -> gtk::Stack {
         board.append(&header);
         board.append(&row);
     }
-    let scroll = gtk::ScrolledWindow::builder().child(&board).hscrollbar_policy(gtk::PolicyType::Never).build();
-    *ui.console.borrow_mut() = Some(signalmap::Console::new(&detail, rows));
+    let scroll = gtk::ScrolledWindow::builder().child(&board).overlay_scrolling(false)
+        .hscrollbar_policy(gtk::PolicyType::Never).build();
+    *ui.console.borrow_mut() = Some(signalmap::Console::new(&detail, rows, outputs));
     detail.add_named(&scroll, Some("board"));
-    let smartgain = smartgain_settings(ui);
-    ui.sg_panel.settings.append(&smartgain);
+    smartgain_settings(ui);
     detail.set_visible_child_name("board");
     detail
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{side_title, stereo_left};
+
+    #[test]
+    fn only_a_complete_unreversed_pair_is_stereo() {
+        assert_eq!(stereo_left([Some(12), Some(13)]), Some(12));
+        assert_eq!(stereo_left([Some(13), Some(12)]), None);
+        assert_eq!(stereo_left([Some(30), Some(33)]), None);
+        assert_eq!(stereo_left([Some(39), None]), None);
+        assert_eq!(side_title(2, 13), "Host 1+2 (direct) · R");
+        assert_eq!(side_title(2, 30), "Mix A · L");
+    }
 }
 
 

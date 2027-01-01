@@ -84,17 +84,20 @@ impl Knob {
             let (cx, cy) = (f64::from(w) / 2.0, f64::from(h) / 2.0);
             let radius = cx.min(cy) - 6.0;
             let fg = area.color();
-            let ink = |alpha| cr.set_source_rgba(fg.red().into(), fg.green().into(), fg.blue().into(), alpha);
+            let strength = if area.is_sensitive() { 1.0 } else { 0.4 };
+            let ink = |alpha| cr.set_source_rgba(fg.red().into(), fg.green().into(), fg.blue().into(), f64::from(fg.alpha()) * alpha);
             cr.set_line_cap(gtk::cairo::LineCap::Round);
             cr.set_line_width(3.0);
             ink(0.2);
             cr.arc(cx, cy, radius, START, START + SWEEP);
             let _ = cr.stroke();
             let angle = k.range.angle(k.value.get());
-            cr.set_source_rgb(0.886, 0.137, 0.102);
-            cr.arc(cx, cy, radius, START, angle);
-            let _ = cr.stroke();
-            ink(if area.is_sensitive() { 1.0 } else { 0.35 });
+            if angle > START {
+                cr.set_source_rgba(0.886, 0.137, 0.102, strength);
+                cr.arc(cx, cy, radius, START, angle);
+                let _ = cr.stroke();
+            }
+            ink(strength);
             cr.move_to(cx + angle.cos() * radius * 0.35, cy + angle.sin() * radius * 0.35);
             cr.line_to(cx + angle.cos() * radius * 0.78, cy + angle.sin() * radius * 0.78);
             let _ = cr.stroke();
@@ -163,7 +166,6 @@ impl Knob {
         self.inner.set(value);
         self.inner.stack.set_visible_child_name("value");
     }
-    pub fn value(&self) -> f64 { self.inner.value.get() }
     pub fn wheel_kind(self, kind: crate::wheel::Kind) -> Self {
         self.inner.wheel_kind.set(Some(kind));
         self

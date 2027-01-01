@@ -10,7 +10,7 @@ use std::sync::mpsc::Sender;
 use idmix_core::controls::Choice;
 use idmix_core::session::{self, Cmd, Event, SyncChoice};
 
-use crate::{dynamics, eq, hpf, knob, level_history, meter, mixer, prefs, signalmap, smartgain};
+use crate::{dynamics, eq, hpf, knob, level_history, meter, mixer, prefs, settings, signalmap, smartgain};
 use crate::console::fader_pos;
 use crate::widgets::phantom_label;
 
@@ -35,11 +35,13 @@ fn processing_peer(ctl: Ctl) -> Option<(usize, Ctl)> {
     (controls::MIC_INPUTS..controls::INPUTS).contains(&a).then_some((usize::from(a / 2), peer))
 }
 
+type Refresh = Rc<dyn Fn(&Ui, Value)>;
+
 pub(crate) enum Binding {
     Switch(adw::SwitchRow),
     Combo(adw::ComboRow, &'static [Choice]),
     DropDown(gtk::DropDown, &'static [Choice]),
-    Loopback(gtk::DropDown, gtk::DropDown),
+    Refresh(Refresh),
     Scale(gtk::Scale),
     HpfFreq(gtk::Scale, gtk::MenuButton, gtk::Label),
     Knob(knob::Knob),
@@ -60,6 +62,7 @@ pub(crate) enum MeterGroup {
     Inputs,
     Mixes,
     Outputs,
+    Monitor,
 }
 
 pub(crate) struct Ui {
@@ -72,6 +75,8 @@ pub(crate) struct Ui {
     /// Meter bars showing the loudest of meters `first..=last` of a group.
     pub(crate) meters: RefCell<Vec<(MeterGroup, usize, usize, meter::Meter)>>,
     pub(crate) level_history: level_history::LevelHistory,
+    pub(crate) peak_readout: settings::PeakReadout,
+    pub(crate) nav_text: adw::SwitchRow,
     /// Latest value of every control, for views that combine several (status, signal map).
     pub(crate) values: RefCell<std::collections::HashMap<Ctl, Value>>,
     pub(crate) band_status: gtk::Label,
@@ -140,7 +145,7 @@ impl Ui {
         }
     }
 
-    pub(crate) fn link_processing(&self, pair: usize, on: bool) {
+    fn refresh_fx_buttons(&self, pair: usize, on: bool) {
         if pair == 0 {
             let buttons = self.fx_buttons.borrow();
             let open: [bool; 2] = std::array::from_fn(|input| buttons.iter().any(|(i, _, b)| *i == input && b.is_active()));
@@ -151,16 +156,6 @@ impl Ui {
             return;
         }
         if !(1..=4).contains(&pair) { return; }
-        self.eq.set_link(pair, on);
-        if on {
-            for ctl in processing_controls((2 * pair) as u8) {
-                if let Some(value) = self.values.borrow().get(&ctl).copied()
-                    && let Some((_, peer)) = processing_peer(ctl)
-                {
-                    let _ = self.tx.send(Cmd::Set(peer, value));
-                }
-            }
-        }
         let buttons = self.fx_buttons.borrow();
         let was_stereo = buttons.iter().any(|(i, stereo, b)| *i / 2 == pair && *stereo && b.is_active());
         let was_mono = buttons.iter().any(|(i, stereo, b)| *i / 2 == pair && !*stereo && b.is_active());
@@ -169,6 +164,44 @@ impl Ui {
                 else { !on && (b.is_active() || (i.is_multiple_of(2) && was_stereo)) })).collect();
         drop(buttons);
         for (button, active) in changes { button.set_active(active); }
+    }
+
+    pub(crate) fn reflect_link(&self, pair: usize, on: bool) {
+        if (1..=4).contains(&pair) { self.eq.restore_link(pair, on); }
+        self.refresh_fx_buttons(pair, on);
+    }
+
+    pub(crate) fn link_processing(&self, pair: usize, on: bool) {
+        if (1..=4).contains(&pair) {
+            self.eq.set_link(pair, on);
+            if on {
+                for ctl in processing_controls((2 * pair) as u8) {
+                    if let Some(value) = self.values.borrow().get(&ctl).copied()
+                        && let Some((_, peer)) = processing_peer(ctl)
+                    {
+                        let _ = self.tx.send(Cmd::Set(peer, value));
+                    }
+                }
+            }
+        }
+        self.refresh_fx_buttons(pair, on);
+    }
+
+    pub(crate) fn adopt_preset(&self, host: &idmix_core::state::PresetHost) {
+        let linked: [bool; 5] = std::array::from_fn(|pair| self.mixer.linked(pair));
+        if !host.mixer.is_empty() { self.mixer.adopt_preset(&host.mixer); }
+        for (pair, previous) in linked.into_iter().enumerate() {
+            let on = self.mixer.linked(pair);
+            if pair != 0 { self.eq.restore_link(pair, on); }
+            if previous != on { self.refresh_fx_buttons(pair, on); }
+        }
+        if !host.eq.is_empty() {
+            self.eq.load_text(&host.eq);
+            self.eq.sync(SyncChoice::ToDevice);
+        }
+        // The remembered virtual pair may have changed without a device route change.
+        let route = self.values.borrow().get(&Ctl::Route(6)).copied();
+        if let Some(value) = route { self.apply(Event::Value(Ctl::Route(6), value)); }
     }
 
     pub(crate) fn gate_dsp(&self, widget: &impl IsA<gtk::Widget>) {
@@ -185,10 +218,13 @@ impl Ui {
         match e {
             Event::Connected { serial, firmware, demo } => {
                 self.level_history.clear();
+                self.peak_readout.clear();
+                self.reset_smartgain();
                 self.shown_at.set(None);
                 self.demo.set(demo);
                 self.save_session.set(true);
                 prefs::set_demo(demo);
+                prefs::apply_appearance(prefs::appearance());
                 self.eq.set_writable(demo || session::writes_enabled());
                 if let Some(c) = self.status.child() {
                     c.set_visible(false);
@@ -221,6 +257,8 @@ impl Ui {
                 self.shown_at.set(None);
                 for group in self.hardware_settings.borrow().iter() { group.set_sensitive(false); }
                 self.level_history.clear();
+                self.peak_readout.clear();
+                self.reset_smartgain();
                 if let Some(c) = self.status.child() {
                     c.set_visible(true);
                 }
@@ -240,8 +278,9 @@ impl Ui {
                 self.switcher.set_visible(false);
             }
             Event::DspState { input, slot, band } => self.eq.receive(input, slot, band),
-            Event::Value(ctl @ (Ctl::Send { .. } | Ctl::MixMaster(_)), v) => self.mixer.on_value(ctl, v.as_f64()),
+            Event::Value(ctl @ Ctl::Send { .. }, v) => self.mixer.on_value(ctl, v.as_f64()),
             Event::Value(ctl, v) => {
+                if matches!(ctl, Ctl::MixMaster(_)) { self.mixer.on_value(ctl, v.as_f64()); }
                 self.values.borrow_mut().insert(ctl, v);
                 self.follow_smartgain(ctl, v);
                 self.follow_status(ctl);
@@ -284,11 +323,7 @@ impl Ui {
                     Binding::DropDown(r, choices) => r.set_selected(
                         choices.iter().position(|c| c.1 == v.as_int()).map_or(gtk::INVALID_LIST_POSITION, |i| i as u32),
                     ),
-                    Binding::Loopback(source, pair) => {
-                        let value = v.as_int();
-                        source.set_selected(match value { 39 => 0, 30 => 1, 32 => 2, 12 | 14 | 16 => 3, _ => gtk::INVALID_LIST_POSITION });
-                        pair.set_selected(((self.mixer.loopback_virtual() - 12) / 2) as u32);
-                    }
+                    Binding::Refresh(refresh) => refresh(self, v),
                     Binding::Scale(s) => {
                         // Device values can sit outside the documented range (e.g. dim at −15 dB); show them as-is.
                         let adj = s.adjustment();
@@ -321,10 +356,13 @@ impl Ui {
             Event::Meters { inputs, mixes, mut outputs } => {
                 let value = |ctl| self.values.borrow().get(&ctl).map(|v| v.as_int());
                 let alt_on = value(Ctl::AltSpeakers) == Some(1);
-                let alt = alt_meters(value(Ctl::Route(2)), alt_on, value(Ctl::MonitorSource), &outputs, &mixes);
-                if let Some(alt) = alt {
-                    outputs[2..4].copy_from_slice(&alt);
+                let alt = [2, 3].map(|i| alt_meter(value(Ctl::Route(i)), alt_on, value(Ctl::MonitorSource), &inputs, &outputs, &mixes));
+                for (i, db) in alt.into_iter().enumerate() {
+                    outputs[2 + i] = db.unwrap_or(controls::FLOOR_DB);
                 }
+                let monitor = if alt_on { &outputs[2..4] } else { &outputs[..2] };
+                let peak = monitor[0].max(monitor[1]);
+                self.peak_readout.sample(peak);
                 self.level_history.sample(&mixes, &outputs);
                 *self.input_levels.borrow_mut() = inputs;
                 for (_, g) in self.comp_graphs.borrow().iter().filter(|(_, g)| g.is_mapped()) {
@@ -335,11 +373,14 @@ impl Ui {
                         MeterGroup::Inputs => &inputs,
                         MeterGroup::Mixes => &mixes,
                         MeterGroup::Outputs => &outputs,
+                        MeterGroup::Monitor => monitor,
                     };
-                    let db = src.get(*first..=*last).and_then(|s| s.iter().copied().reduce(f64::max));
-                    if matches!(group, MeterGroup::Outputs) && (2..4).contains(first) {
-                        bar.area.set_visible(alt.is_some());
-                    }
+                    let unavailable = match group {
+                        MeterGroup::Outputs if (2..4).contains(first) => alt[*first - 2].is_none(),
+                        MeterGroup::Monitor if alt_on => alt[*first].is_none(),
+                        _ => false,
+                    };
+                    let db = (!unavailable).then(|| src.get(*first..=*last)?.iter().copied().reduce(f64::max)).flatten();
                     bar.set_db(db);
                 }
             }
@@ -380,6 +421,8 @@ impl Ui {
         self.root.set_visible_child_name("main");
         self.switcher.set_visible(true);
         self.shown_at.set(Some(std::time::Instant::now()));
+        self.mixer.set_audition_enabled(self.demo.get() || session::writes_enabled());
+        self.ready_smartgain();
     }
 
     /// Shows only the optical channels the current mode and sample rate carry.
@@ -535,43 +578,46 @@ mod tests {
 }
 
 
-/// The iD2's ALT meter slots repeat Main whatever ALT plays (seen on hardware), so take them from
-/// ALT's source. The ALT source is silent until the ALT switch is on, then shows the monitored mix.
-/// None for sources with no known meter: computer playback and Virtual Thru.
-fn alt_meters(route: Option<i32>, alt_on: bool, monitor: Option<i32>, outputs: &[f64], mixes: &[f64]) -> Option<[f64; 2]> {
-    let mix = |source| match source {
-        28 => Some(0),
-        30 => Some(2),
-        32 => Some(4),
-        _ => None,
-    };
-    let (bus, first) = match route? {
-        39 => (outputs, 0),
-        41 if !alt_on => return Some([idmix_core::controls::FLOOR_DB; 2]),
-        41 => (mixes, mix(monitor?)?),
-        source @ (30 | 32) => (mixes, mix(source)?),
+/// The ALT meter slots mirror Main on the hardware. Use each side's routed source instead.
+fn alt_meter(route: Option<i32>, alt_on: bool, monitor: Option<i32>, inputs: &[f64], outputs: &[f64], mixes: &[f64]) -> Option<f64> {
+    let source = route?;
+    let (bus, index) = match source {
+        39..=40 => (outputs, source - 39),
+        41..=42 if !alt_on => return Some(controls::FLOOR_DB),
+        41..=42 => {
+            let side = source - 41;
+            match monitor? {
+                mix @ (28 | 30 | 32) => (mixes, mix - 28 + side),
+                12 => (inputs, 10 + side),
+                _ => return None,
+            }
+        }
+        28..=33 => (mixes, source - 28),
+        12..=17 => (inputs, source - 2),
         _ => return None,
     };
-    Some([*bus.get(first)?, *bus.get(first + 1)?])
+    bus.get(index as usize).copied()
 }
 
 #[cfg(test)]
 mod alt_meter_tests {
-    use super::alt_meters;
+    use super::alt_meter;
     use idmix_core::controls::FLOOR_DB;
 
     #[test]
-    fn alt_meters_follow_the_routed_source_and_the_switch() {
+    fn alt_sides_follow_their_own_routed_channel_and_the_switch() {
         let (outputs, mixes) = ([1.0, 2.0, 9.0, 9.0, 5.0, 6.0], [10.0, 11.0, 12.0, 13.0, 14.0, 15.0]);
-        let meters = |route, on, monitor| alt_meters(route, on, monitor, &outputs, &mixes);
-        assert_eq!(meters(Some(39), false, None), Some([1.0, 2.0]));
-        assert_eq!(meters(Some(30), false, Some(28)), Some([12.0, 13.0]));
-        assert_eq!(meters(Some(32), false, Some(28)), Some([14.0, 15.0]));
-        assert_eq!(meters(Some(41), false, Some(28)), Some([FLOOR_DB; 2]));
-        assert_eq!(meters(Some(41), true, Some(28)), Some([10.0, 11.0]));
-        assert_eq!(meters(Some(41), true, Some(30)), Some([12.0, 13.0]));
-        assert_eq!(meters(Some(41), true, Some(12)), None);
-        assert_eq!(meters(Some(14), true, Some(28)), None);
-        assert_eq!(meters(None, true, Some(28)), None);
+        let inputs = std::array::from_fn::<_, 18, _>(|i| -f64::from(i as u8));
+        let meter = |route, on, monitor| alt_meter(route, on, monitor, &inputs, &outputs, &mixes);
+        assert_eq!(meter(Some(39), false, None), Some(1.0));
+        assert_eq!(meter(Some(40), false, None), Some(2.0));
+        assert_eq!(meter(Some(31), false, Some(28)), Some(13.0));
+        assert_eq!(meter(Some(32), false, Some(28)), Some(14.0));
+        assert_eq!(meter(Some(42), false, Some(28)), Some(FLOOR_DB));
+        assert_eq!(meter(Some(42), true, Some(28)), Some(11.0));
+        assert_eq!(meter(Some(41), true, Some(30)), Some(12.0));
+        assert_eq!(meter(Some(42), true, Some(12)), Some(-11.0));
+        assert_eq!(meter(Some(14), true, Some(28)), Some(-12.0));
+        assert_eq!(meter(None, true, Some(28)), None);
     }
 }

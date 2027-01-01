@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::sync::mpsc::Sender;
 
 use adw::prelude::*;
-use gtk::glib;
+use gtk::{gdk, glib};
 use idmix_core::controls::{Ctl, FLOOR_DB, MIXER_PAIRS, MIX_NAMES};
 use idmix_core::mixer::{FADER_MAX, INPUTS, MAIN, MIXES, MixerState, PAIRS, REVERB, REVERB_INPUTS, Strip, pair_present, quantise};
 use idmix_core::session::Cmd;
@@ -32,10 +32,15 @@ struct PairW {
     members: [StripW; 2],
 }
 
-type LinkChanged = Box<dyn Fn(usize, bool)>;
+type LinkChanged = Box<dyn Fn(usize, bool, bool)>;
 
 pub struct Mixer {
     host: MixerState,
+    tx: Sender<Cmd>,
+    audition: Cell<Option<i32>>,
+    audition_buttons: RefCell<Vec<(i32, gtk::Button)>>,
+    audition_source_row: glib::WeakRef<adw::ComboRow>,
+    audition_timer: RefCell<Option<glib::SourceId>>,
     /// Strips per fader mix, and the reverb-send strips.
     pairs: RefCell<Vec<Vec<PairW>>>,
     reverb_rows: RefCell<Vec<PairW>>,
@@ -61,7 +66,7 @@ fn fader(max: f64) -> gtk::Scale {
     s.set_size_request(-1, 96);
     s.set_vexpand(true);
     crate::taper::marks(&s, max);
-    s.set_tooltip_text(Some("Drag to adjust · Wheel follows fader settings · No double-click reset · Alt-drag never changes the level"));
+    s.set_tooltip_text(Some("Drag to adjust · Alt-scroll or arrow keys for 0.1 dB steps"));
     crate::wheel::attach(&s, crate::wheel::Kind::Mix, FLOOR_DB, max,
         move |p| crate::taper::db(p, max), move |db| crate::taper::pos(db, max));
     s
@@ -86,7 +91,12 @@ fn toggle(label: &str, tooltip: &str, class: &str) -> gtk::ToggleButton {
 impl Mixer {
     pub fn new(tx: Sender<Cmd>) -> Rc<Self> {
         let me = Rc::new(Self {
-            host: MixerState::new(tx),
+            host: MixerState::new(tx.clone()),
+            tx,
+            audition: Cell::new(None),
+            audition_buttons: RefCell::default(),
+            audition_source_row: glib::WeakRef::new(),
+            audition_timer: RefCell::default(),
             pairs: RefCell::default(),
             reverb_rows: RefCell::default(),
             masters: RefCell::default(),
@@ -122,7 +132,7 @@ impl Mixer {
                 if self.host.on_value(ctl, db) {
                     let linked = self.linked(q);
                     if was_linked != linked && let Some(changed) = self.link_changed.borrow().as_ref() {
-                        changed(q, linked);
+                        changed(q, linked, false);
                     }
                     self.refresh_pair(q);
                 }
@@ -139,7 +149,10 @@ impl Mixer {
         if serial.is_some() { self.refresh_all(); }
     }
 
-    pub fn detach(&self) { self.host.detach(); }
+    pub fn detach(&self) {
+        self.set_audition_enabled(false);
+        self.host.detach();
+    }
     pub fn prepare_quit(&self) { self.host.prepare_quit(); }
 
     fn refresh_pair(&self, q: usize) {
@@ -243,18 +256,25 @@ impl Mixer {
         self.updating.set(false);
     }
 
+    pub fn preset_text(&self) -> String { self.host.to_text() }
+
+    pub fn adopt_preset(&self, text: &str) {
+        self.host.adopt_preset(text);
+        self.refresh_all();
+    }
+
     pub fn linked(&self, q: usize) -> bool {
         self.host.linked(q)
     }
 
-    pub fn on_link_changed(&self, changed: impl Fn(usize, bool) + 'static) {
+    pub fn on_link_changed(&self, changed: impl Fn(usize, bool, bool) + 'static) {
         *self.link_changed.borrow_mut() = Some(Box::new(changed));
     }
 
     fn set_link(&self, q: usize, on: bool) {
         self.host.set_link(q, on);
         self.refresh_pair(q);
-        if let Some(changed) = self.link_changed.borrow().as_ref() { changed(q, on); }
+        if let Some(changed) = self.link_changed.borrow().as_ref() { changed(q, on, true); }
     }
 
     fn edit(&self, mix: usize, input: usize, f: impl Fn(&mut Strip)) {
@@ -399,6 +419,7 @@ impl Mixer {
         // Every strip's fader sits at the same baseline (the master has no link or M/S rows).
         let row = gtk::Box::builder().spacing(4).halign(gtk::Align::Center).vexpand(true).build();
         let f = fader(FADER_MAX);
+        f.update_relation(&[gtk::accessible::Relation::LabelledBy(&[name.upcast_ref()])]);
         meter.set_content_height(96);
         meter.set_valign(gtk::Align::Fill);
         row.append(&f);
@@ -471,16 +492,19 @@ impl Mixer {
         PairW { stereo, members }
     }
 
-    /// The master strip of Mix A or B. Main has none: its level isn't adjustable on the iD2, and
-    /// the Monitor row already meters the Main outputs.
-    fn master(self: &Rc<Self>, mix: usize, board: &gtk::Box, mix_meter: &dyn Fn(usize, usize) -> gtk::DrawingArea) {
-        let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).hexpand(true).css_classes(["strip", "master"]).build();
-        root.append(&gtk::Label::builder().label(["Main", "Mix A", "Mix B"][mix]).css_classes(["name"]).build());
-        root.append(&gtk::Label::builder().label("master").css_classes(["sub"]).build());
-        // Match the input strips' tool, link, pan and M/S rows.
-        root.append(&gtk::Box::builder().height_request(96).build());
+    /// Mix A/B masters sit alongside the physical outputs they can feed.
+    pub fn master_column(self: &Rc<Self>, mix: usize, mix_meter: &dyn Fn(usize, usize) -> gtk::DrawingArea) -> gtk::Box {
+        let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4)
+            .width_request(96).hexpand(true).vexpand(true).css_classes(["console-output"]).build();
+        let heading = gtk::Box::builder().spacing(6).build();
+        heading.append(&gtk::Label::builder().label(MIX_NAMES[mix]).xalign(0.0).hexpand(true).css_classes(["heading-l"]).build());
+        let value = gtk::Label::builder().css_classes(["output-value"]).build();
+        heading.append(&value);
+        root.append(&heading);
+        root.append(&gtk::Label::builder().label("Master").xalign(0.0).css_classes(["small-label"]).build());
         let row = gtk::Box::builder().spacing(4).halign(gtk::Align::Center).vexpand(true).build();
         let f = fader(0.0);
+        f.update_property(&[gtk::accessible::Property::Label(&format!("{} master level", MIX_NAMES[mix]))]);
         row.append(&f);
         for side in 0..2 {
             let m = mix_meter(2 * mix + side, 2 * mix + side);
@@ -488,8 +512,6 @@ impl Mixer {
             row.append(&m);
         }
         root.append(&row);
-        let value = gtk::Label::builder().css_classes(["value"]).build();
-        root.append(&value);
         let me = self.clone();
         f.connect_value_changed(move |f| {
             let db = quantise(crate::taper::db(f.value(), 0.0));
@@ -500,8 +522,100 @@ impl Mixer {
             }
         });
         self.masters.borrow_mut().push((mix, f));
-        root.append(&gtk::Box::builder().height_request(28).build());
-        board.append(&adw::Clamp::builder().maximum_size(150).tightening_threshold(150).width_request(92).hexpand(false).child(&root).build());
+        root.append(&self.audition_button(mix));
+        root
+    }
+
+    pub fn set_audition_source_row(&self, row: &adw::ComboRow) {
+        self.audition_source_row.set(Some(row));
+    }
+
+    pub fn set_audition_enabled(&self, enabled: bool) {
+        if !enabled { self.cancel_audition(); }
+        for (_, button) in self.audition_buttons.borrow().iter() { button.set_sensitive(enabled); }
+    }
+
+    fn set_audition(&self, source: Option<i32>) {
+        if let Some(timer) = self.audition_timer.borrow_mut().take() { timer.remove(); }
+        if self.audition.replace(source) == source { return; }
+        let _ = self.tx.send(Cmd::Audition(source));
+        for (code, button) in self.audition_buttons.borrow().iter() {
+            if source == Some(*code) { button.add_css_class("suggested-action"); }
+            else { button.remove_css_class("suggested-action"); }
+        }
+        if let Some(row) = self.audition_source_row.upgrade() { row.set_sensitive(source.is_none()); }
+    }
+
+    pub fn cancel_audition(&self) { self.set_audition(None); }
+
+    fn audition_button(self: &Rc<Self>, mix: usize) -> gtk::Button {
+        let source = if mix == 1 { 30 } else { 32 };
+        let label = format!("Hold to hear {} on the monitors", MIX_NAMES[mix]);
+        let title = if mix == 1 { "Solo A" } else { "Solo B" };
+        let button = gtk::Button::builder().label(title).tooltip_text(&label)
+            .css_classes(["key", "key-s"]).sensitive(false).build();
+        button.update_property(&[gtk::accessible::Property::Label(&label)]);
+        // The native pointer click would start a second, timed audition on release.
+        let controllers = button.observe_controllers();
+        for i in 0..controllers.n_items() {
+            if let Some(click) = controllers.item(i).and_downcast::<gtk::GestureClick>() {
+                click.set_propagation_phase(gtk::PropagationPhase::None);
+            }
+        }
+        self.audition_buttons.borrow_mut().push((source, button.clone()));
+        let start = {
+            let weak = Rc::downgrade(self);
+            move || { if let Some(me) = weak.upgrade() { me.set_audition(Some(source)); } }
+        };
+        let stop = {
+            let weak = Rc::downgrade(self);
+            move || {
+                if let Some(me) = weak.upgrade() && me.audition.get() == Some(source) { me.cancel_audition(); }
+            }
+        };
+        let pointer = gtk::GestureClick::builder().button(1).propagation_phase(gtk::PropagationPhase::Capture).build();
+        let press = start.clone();
+        pointer.connect_pressed(move |gesture, _, _, _| {
+            if gesture.set_state(gtk::EventSequenceState::Claimed) {
+                if let Some(widget) = gesture.widget() { widget.grab_focus(); }
+                press();
+            }
+        });
+        let release = stop.clone();
+        pointer.connect_released(move |_, _, _, _| release());
+        let cancel = stop.clone();
+        pointer.connect_cancel(move |_, _| cancel());
+        button.add_controller(pointer);
+
+        let key = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+        key.connect_key_pressed(move |_, key, _, _| {
+            if key != gdk::Key::space { return glib::Propagation::Proceed; }
+            start();
+            glib::Propagation::Stop
+        });
+        let release = stop.clone();
+        key.connect_key_released(move |_, key, _, _| { if key == gdk::Key::space { release(); } });
+        button.add_controller(key);
+        let focus = gtk::EventControllerFocus::new();
+        let blur = stop.clone();
+        focus.connect_leave(move |_| blur());
+        button.add_controller(focus);
+        button.connect_unmap(move |_| stop());
+
+        // Activation without a key or pointer sequence (e.g. a screen reader) is timed.
+        let weak = Rc::downgrade(self);
+        button.connect_clicked(move |_| {
+            let Some(me) = weak.upgrade() else { return };
+            me.set_audition(Some(source));
+            let weak = Rc::downgrade(&me);
+            *me.audition_timer.borrow_mut() = Some(glib::timeout_add_local_once(std::time::Duration::from_secs(1), move || {
+                if let Some(me) = weak.upgrade() {
+                    me.audition_timer.borrow_mut().take();
+                    me.cancel_audition();
+                }
+            }));
+        });
+        button
     }
 
     /// Only the selected mix occupies the Console's inputs row.
@@ -509,7 +623,6 @@ impl Mixer {
         self: &Rc<Self>,
         wheel_host: &gtk::Box,
         meter: &dyn Fn(usize, usize) -> gtk::DrawingArea,
-        mix_meter: &dyn Fn(usize, usize) -> gtk::DrawingArea,
         extras: &dyn Fn(&'static [usize], &gtk::Box) -> gtk::Box,
     ) -> (gtk::Box, gtk::Box, gtk::Box) {
         let stack = gtk::Stack::builder().hhomogeneous(false).vhomogeneous(false).hexpand(true).build();
@@ -520,19 +633,17 @@ impl Mixer {
         for m in 0..=REVERB {
             let name = if m == REVERB { "Reverb sends" } else { MIX_NAMES[m] };
             let section = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
-            let board = gtk::Box::builder().hexpand(true).css_classes(["board", ["board-main", "board-a", "board-b", "board-reverb"][m]]).build();
+            let board = gtk::Box::builder().hexpand(true).margin_bottom(18)
+                .css_classes(["board", ["board-main", "board-a", "board-b", "board-reverb"][m]]).build();
             let n = if m == REVERB { REVERB_INPUTS / 2 } else { PAIRS };
             let pairs: Vec<PairW> = (0..n).map(|q| self.pair(m, q, &board, meter, extras)).collect();
             if m == REVERB {
                 *self.reverb_rows.borrow_mut() = pairs;
             } else {
-                if m != MAIN {
-                    self.master(m, &board, mix_meter);
-                }
                 all_pairs.push(pairs);
             }
             // Keep the overflow scrollbar exposed, with its own space below the strips.
-            let scroll = gtk::ScrolledWindow::builder().child(&board).overlay_scrolling(false).vscrollbar_policy(gtk::PolicyType::Never).hexpand(true).vexpand(true).height_request(288).propagate_natural_height(true).build();
+            let scroll = gtk::ScrolledWindow::builder().child(&board).overlay_scrolling(false).vscrollbar_policy(gtk::PolicyType::Never).hexpand(true).vexpand(true).height_request(320).propagate_natural_height(true).build();
             // Size strips from the viewport, never from space left over after an inline panel.
             let weak_board = board.downgrade();
             scroll.add_tick_callback(move |scroll, _| {

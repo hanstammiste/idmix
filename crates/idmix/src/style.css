@@ -122,7 +122,6 @@ scale.pan slider { opacity: 0; min-width: 0; min-height: 0; margin: 0; border: 0
 .strip .name { font-weight: 700; font-size: 13px; }
 .strip .sub { font-size: 11px; color: alpha(var(--window-fg-color), 0.6); }
 .strip .value { font-weight: 700; font-size: 13px; }
-.strip.master { background: alpha(currentColor, 0.035); border-right: 0; }
 .ms button { min-width: 28px; min-height: 24px; padding: 0; border: 1.5px solid var(--window-fg-color); border-radius: 4px; background: none; box-shadow: none; font-weight: 700; font-size: 11px; }
 .ms button.mute:checked { background: var(--window-fg-color); color: var(--window-bg-color); }
 .ms button.solo:checked { background: #e2231a; border-color: #e2231a; color: #ffffff; }

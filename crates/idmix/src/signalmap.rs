@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::glib;
-use idmix_core::controls::{Ctl, MIX_NAMES};
+use idmix_core::controls::{self, Ctl, MIX_NAMES};
 
 use crate::Ui;
 
@@ -89,25 +89,22 @@ pub enum Target {
 
 pub struct Console {
     detail: gtk::Stack,
-    rows: Vec<gtk::Box>,
+    monitor: gtk::Box,
+    outputs: Vec<gtk::Box>,
     navigation: Rc<Cell<usize>>,
 }
 
 impl Console {
-    pub fn new(detail: &gtk::Stack, rows: Vec<gtk::Box>) -> Self {
-        Self { detail: detail.clone(), rows, navigation: Rc::default() }
+    pub fn new(detail: &gtk::Stack, rows: Vec<gtk::Box>, outputs: Vec<gtk::Box>) -> Self {
+        Self { detail: detail.clone(), monitor: rows[2].clone(), outputs, navigation: Rc::default() }
     }
 
     pub fn show(&self, ui: &Ui, target: Target) {
         self.detail.set_visible_child_name("board");
         let widget = match target {
             Target::Mix(mix, source) => ui.mixer.map_target(mix, source),
-            Target::Output(index) => {
-                let mut col = self.rows[1].first_child().unwrap();
-                for _ in 0..index { col = col.next_sibling().unwrap(); }
-                col
-            }
-            Target::Monitor => self.rows[2].clone().upcast(),
+            Target::Output(index) => self.outputs[index].clone().upcast(),
+            Target::Monitor => self.monitor.clone().upcast(),
         };
         widget.add_css_class("signalmap-target");
         widget.set_focusable(true);
@@ -161,7 +158,8 @@ fn hit_at(hits: &[Hit], x: f64, y: f64) -> Option<&Hit> {
 
 pub fn page(ui: &Rc<Ui>, stack: &adw::ViewStack) -> gtk::ScrolledWindow {
     let area = gtk::DrawingArea::builder().content_width(600).content_height(480)
-        .hexpand(true).vexpand(true).build();
+        .hexpand(true).vexpand(true).focusable(true).build();
+    area.update_property(&[gtk::accessible::Property::Label("Signal map")]);
     let hits: Rc<RefCell<Vec<Hit>>> = Rc::default();
     let hover = Rc::new(Cell::new(None));
     let (u, h, hovered) = (ui.clone(), hits.clone(), hover.clone());
@@ -187,6 +185,33 @@ pub fn page(ui: &Rc<Ui>, stack: &adw::ViewStack) -> gtk::ScrolledWindow {
         }
     });
     area.add_controller(click);
+
+    let key = gtk::EventControllerKey::new();
+    let (st, u, h, hovered) = (stack.clone(), ui.clone(), hits.clone(), hover.clone());
+    key.connect_key_pressed(move |control, key, _, _| {
+        let hits = h.borrow();
+        let Some(area) = control.widget() else { return glib::Propagation::Proceed };
+        let current = hovered.get().filter(|&i| i < hits.len());
+        let next = match key {
+            gtk::gdk::Key::Left | gtk::gdk::Key::Up => current.and_then(|i| i.checked_sub(1)).or(hits.len().checked_sub(1)),
+            gtk::gdk::Key::Right | gtk::gdk::Key::Down => (!hits.is_empty()).then(|| current.map_or(0, |i| (i + 1) % hits.len())),
+            gtk::gdk::Key::Return | gtk::gdk::Key::space => {
+                if let Some(hit) = current.and_then(|i| hits.get(i)) {
+                    st.set_visible_child_name("console");
+                    u.show_map_target(hit.target);
+                }
+                return glib::Propagation::Stop;
+            }
+            _ => return glib::Propagation::Proceed,
+        };
+        hovered.set(next);
+        if let Some(hit) = next.and_then(|i| hits.get(i)) {
+            area.update_property(&[gtk::accessible::Property::Description(&hit.tooltip)]);
+        }
+        area.queue_draw();
+        glib::Propagation::Stop
+    });
+    area.add_controller(key);
 
     let motion = gtk::EventControllerMotion::new();
     let (a, h, hovered) = (area.downgrade(), hits, hover.clone());
@@ -237,11 +262,45 @@ pub fn page(ui: &Rc<Ui>, stack: &adw::ViewStack) -> gtk::ScrolledWindow {
         item.append(&gtk::Label::builder().label(*name).css_classes(["dim-label-s"]).build());
         head.append(&item);
     }
-    let hint = gtk::Label::builder().label("Click a send dot for its mix, a source for Main, or a mix/output for Console.").wrap(true).max_width_chars(65).halign(gtk::Align::Start).xalign(0.0).css_classes(["dim-label-s"]).build();
+    let hint = gtk::Label::builder().label("Select a station to open its controls. Keyboard: use the arrows and Enter.").wrap(true).max_width_chars(76).halign(gtk::Align::Start).xalign(0.0).css_classes(["dim-label-s"]).build();
     body.append(&head);
     body.append(&hint);
     body.append(&area);
     gtk::ScrolledWindow::builder().child(&body).build()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Feed {
+    Monitor,
+    Mix(usize),
+    Host(usize),
+    Unknown,
+}
+
+fn feed(code: i32) -> Feed {
+    match code {
+        39..=44 => Feed::Monitor,
+        28..=33 => Feed::Mix(((code - 28) / 2) as usize),
+        12..=17 => Feed::Host(((code - 12) / 2) as usize),
+        _ => Feed::Unknown,
+    }
+}
+
+fn route_label(pair: u8, code: i32, stereo: bool) -> String {
+    let (left, side) = match code {
+        39..=44 => (code - (code - 39) % 2, (code - 39) % 2),
+        28..=33 | 12..=17 => (code - code % 2, code % 2),
+        _ => return if code < 0 { "Unassigned".into() } else { format!("Source {code}") },
+    };
+    if matches!(feed(code), Feed::Host(_)) && !stereo { return format!("Host {}", code - 11); }
+    let label = match left {
+        28 => "Main Mix",
+        39 => "Main",
+        41 => "ALT",
+        43 => "Main",
+        _ => controls::route_choices(pair).iter().find(|c| c.1 == left).map_or("Unassigned", |c| c.0),
+    };
+    if stereo { label.into() } else { format!("{label} {}", if side == 0 { "L" } else { "R" }) }
 }
 
 fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<Hit>, hovered: Option<usize>) {
@@ -436,67 +495,69 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
     let monitor_live = mon_mix.is_none_or(|m| mix_live[m]);
 
     // Destinations: outputs 1–2, 3–4, phones, loopback, each from its route.
-    let dests: [(&str, &str, Ctl); 4] = [
-        ("Speakers", "outputs 1–2", Ctl::Route(0)),
-        ("ALT", "outputs 3–4", Ctl::Route(2)),
-        ("Phones", "headphones", Ctl::Route(4)),
-        ("Loopback", "to the computer", Ctl::Route(6)),
-    ];
+    let dests = ["Speakers", "ALT", "Phones", "Loopback"];
     let y_dest = |i: usize| y_mix(i);
     let mut monitor_used = false;
-    for (i, (name, sub, ctl)) in dests.iter().enumerate() {
-        let code = get(*ctl).map_or(0, |v| v.as_int());
+    for (i, name) in dests.iter().enumerate() {
+        let codes = [0, 1].map(|side| get(Ctl::Route(2 * i as u8 + side)).map_or(-1, |v| v.as_int()));
+        let feeds = codes.map(feed);
         let y = y_dest(i);
-        // Where this destination's signal comes from, its colour, and whether it carries sound.
-        let (from, live) = match code {
-            39 | 41 | 43 => {
-                monitor_used = true;
-                ((X_LEVEL, y_mon), monitor_live)
+        let split = feeds[0] != feeds[1];
+        let mut active = false;
+        for (side, source) in feeds.into_iter().enumerate().take(if split { 2 } else { 1 }) {
+            let end = if split { y + if side == 0 { -4.0 } else { 4.0 } } else { y };
+            let (from, live, tint) = match source {
+                Feed::Monitor => {
+                    monitor_used = true;
+                    ((X_LEVEL, y_mon), monitor_live, mon_mix)
+                }
+                Feed::Mix(m) => ((if layout.vertical { X_MIX + 18.0 } else { X_MIX + mix_widths[m] }, y_mix(m)), mix_live[m], Some(m)),
+                Feed::Host(pair) => ((X_SRC, y_src(computer_row + pair)), true, None),
+                Feed::Unknown => continue,
+            };
+            active |= live;
+            let alpha = if live { 1.0 } else { 0.25 };
+            if let Some(m) = tint { mixc(cr, m, alpha); } else { ink(cr, alpha); }
+            cr.set_line_width(if live && !split { 7.0 } else { 3.0 });
+            move_to(from.0, from.1);
+            let lane = X_LEVEL + 36.0 + i as f64 * 18.0 + side as f64 * 6.0;
+            if layout.vertical && from.0 == X_SRC {
+                line_to(430.0, from.1);
+                line_to(430.0, y_bypass);
+                line_to(lane, y_bypass);
+                line_to(lane, end);
+            } else if (from.1 - end).abs() >= 1.0 {
+                if layout.vertical {
+                    line_to(lane, from.1);
+                    line_to(lane, end);
+                } else {
+                    let mid = (from.0 + X_DEST) / 2.0;
+                    line_to(mid - 20.0, from.1);
+                    line_to(mid + 20.0, end);
+                }
             }
-            30 => ((if layout.vertical { X_MIX + 18.0 } else { X_MIX + mix_widths[1] }, y_mix(1)), mix_live[1]),
-            32 => ((if layout.vertical { X_MIX + 18.0 } else { X_MIX + mix_widths[2] }, y_mix(2)), mix_live[2]),
-            12 | 14 | 16 => ((X_SRC, y_src(computer_row + ((code - 12) / 2) as usize)), true),
-            _ => ((X_MIX, y), false),
-        };
-        let colour = |cr: &gtk::cairo::Context, alpha: f64| match code {
-            39 | 41 | 43 => match mon_mix {
-                Some(m) => mixc(cr, m, alpha),
-                None => ink(cr, alpha),
-            },
-            30 => mixc(cr, 1, alpha),
-            32 => mixc(cr, 2, alpha),
-            _ => ink(cr, alpha),
-        };
-        cr.set_line_width(if live { 7.0 } else { 3.0 });
-        colour(cr, if live { 1.0 } else { 0.25 });
-        let mid = (from.0 + X_DEST) / 2.0;
-        move_to(from.0, from.1);
-        if layout.vertical && from.0 == X_SRC {
-            let lane = X_LEVEL + 36.0 + i as f64 * 18.0;
-            line_to(430.0, from.1);
-            line_to(430.0, y_bypass);
-            line_to(lane, y_bypass);
-            line_to(lane, y);
-            line_to(X_DEST, y);
-        } else if (from.1 - y).abs() < 1.0 {
-            line_to(X_DEST, y);
-        } else if layout.vertical {
-            let lane = X_LEVEL + 36.0 + i as f64 * 18.0;
-            line_to(lane, from.1);
-            line_to(lane, y);
-            line_to(X_DEST, y);
-        } else {
-            line_to(mid - 20.0, from.1);
-            line_to(mid + 20.0, y);
-            line_to(X_DEST, y);
+            line_to(X_DEST, end);
+            let _ = cr.stroke();
         }
-        let _ = cr.stroke();
+        let stereo = codes[0] >= 0
+            && codes[1] == codes[0] + 1
+            && feeds[0] == feeds[1]
+            && !matches!(codes[0], 40 | 42);
+        let detail = if stereo { route_label(i as u8, codes[0], true) }
+            else { format!("L: {} / R: {}", route_label(i as u8, codes[0], false), route_label(i as u8, codes[1], false)) };
         let (dx, dy) = layout.point(X_DEST, y);
-        station(cr, dx, dy, if live { 9.0 } else { 6.0 }, live, &ink);
-        ink(cr, if live { 1.0 } else { 0.45 });
+        station(cr, dx, dy, if active { 9.0 } else { 6.0 }, active, &ink);
+        ink(cr, if active { 1.0 } else { 0.45 });
         text(cr, if layout.vertical { X_DEST + 42.0 } else { X_DEST + 18.0 }, if layout.vertical { y } else { y + 1.0 }, name, 13.0);
-        ink(cr, 0.55);
-        text(cr, if layout.vertical { X_DEST + 60.0 } else { X_DEST + 18.0 }, if layout.vertical { y } else { y + 15.0 }, sub, 11.0);
+        ink(cr, 0.65);
+        if layout.vertical && !stereo {
+            let (left, right) = detail.split_once(" / ").unwrap_or((&detail, ""));
+            text(cr, X_DEST + 62.0, y, left, 10.0);
+            text(cr, X_DEST + 78.0, y, right, 10.0);
+        } else {
+            text(cr, if layout.vertical { X_DEST + 60.0 } else { X_DEST + 18.0 },
+                if layout.vertical { y } else { y + 15.0 }, &detail, 10.0);
+        }
         // The headphones have their own level; show it on their line.
         if let (2, Some(v)) = (i, get(Ctl::OutVolume(4))) {
             ink(cr, 0.8);
@@ -505,7 +566,7 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
                 &format!("{:.0} dB", v.as_f64()).replace('-', "\u{2212}"), 11.0);
         }
         hits.push(Hit { x: X_DEST - 16.0, y: y - 16.0, w: 190.0, h: 36.0,
-            target: Target::Output(i), tooltip: format!("Open {name} · Console outputs") });
+            target: Target::Output(i), tooltip: format!("{detail} · Open {name} in Console") });
     }
 
     // The monitor station, fed by its source, with the monitor level.
@@ -535,7 +596,7 @@ fn draw(ui: &Ui, a: &gtk::DrawingArea, cr: &gtk::cairo::Context, hits: &mut Vec<
     let _ = cr.fill();
     let _ = cr.restore();
     ink(cr, 1.0);
-    let muted = get(Ctl::MonitorMute).is_some_and(|v| v.as_bool());
+    let muted = [Ctl::MonitorMute, Ctl::GlobalMuteActive].into_iter().any(|ctl| get(ctl).is_some_and(|v| v.as_bool()));
     let dimmed = get(Ctl::Dim).is_some_and(|v| v.as_bool());
     text(cr, X_LEVEL - 30.0, y_mon - if layout.vertical { 35.0 } else { 22.0 }, &monitor_db.map_or("Monitor".into(), |d| format!("{d:.0} dB").replace('-', "\u{2212}")), 13.0);
     ink(cr, 0.55);
@@ -577,6 +638,17 @@ fn rounded(cr: &gtk::cairo::Context, x: f64, y: f64, w: f64, h: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_sides_resolve_to_their_own_route() {
+        assert!(feed(31) == Feed::Mix(1));
+        assert!(feed(34) == Feed::Unknown);
+        assert!(feed(44) == Feed::Monitor);
+        assert!(feed(17) == Feed::Host(2));
+        assert_eq!(route_label(2, 13, false), "Host 2");
+        assert_eq!(route_label(0, 42, false), "ALT R");
+        assert_eq!(route_label(2, 32, true), "Mix B");
+    }
 
     #[test]
     fn canvas_fit_is_uniform_centered_and_uses_the_better_orientation() {

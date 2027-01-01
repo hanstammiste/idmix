@@ -16,13 +16,23 @@ pub(crate) fn header(ui: &Rc<Ui>, stack: &adw::ViewStack, switcher: &gtk::Box) -
     let st = stack.clone();
     status_button.connect_clicked(move |_| st.set_visible_child_name("settings"));
     header.pack_end(&status_button);
-    let smartgain = gtk::Button::with_label("SmartGain");
+    let smartgain = ui.sg_panel.open.clone();
     let u = ui.clone();
     smartgain.connect_clicked(move |_| u.sg_panel.show_settings());
     header.pack_end(&smartgain);
     let menu_content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6)
         .margin_top(6).margin_bottom(6).margin_start(6).margin_end(6).build();
     let menu = gtk::Popover::builder().child(&menu_content).build();
+    for (label, action) in [
+        ("Open Mixer Preset…", crate::presets::OPEN),
+        ("Save Mixer Preset…", crate::presets::SAVE),
+    ] {
+        let button = gtk::Button::builder().label(label).action_name(action).build();
+        let pop = menu.clone();
+        button.connect_clicked(move |_| pop.popdown());
+        menu_content.append(&button);
+    }
+    menu_content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     let about = gtk::Button::with_label("About idmix");
     let pop = menu.clone();
     about.connect_clicked(move |button| {
@@ -47,7 +57,7 @@ pub(crate) fn header(ui: &Rc<Ui>, stack: &adw::ViewStack, switcher: &gtk::Box) -
     menu_content.append(&quit);
     header.pack_end(&gtk::MenuButton::builder().icon_name("open-menu-symbolic")
         .tooltip_text("Application menu").popover(&menu).build());
-    tab_buttons(stack, switcher, &header);
+    tab_buttons(stack, switcher, &header, &ui.nav_text);
     header
 }
 
@@ -104,7 +114,7 @@ pub(crate) fn navigation_icon(name: &str) -> gtk::DrawingArea {
 }
 
 /// Text tabs for the band: the current page gets the red dot.
-fn tab_buttons(stack: &adw::ViewStack, bar: &gtk::Box, header: &adw::HeaderBar) {
+fn tab_buttons(stack: &adw::ViewStack, bar: &gtk::Box, header: &adw::HeaderBar, show_text: &adw::SwitchRow) {
     let pages = stack.pages();
     let mut first: Option<gtk::ToggleButton> = None;
     let mut buttons = Vec::new();
@@ -115,9 +125,9 @@ fn tab_buttons(stack: &adw::ViewStack, bar: &gtk::Box, header: &adw::HeaderBar) 
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 7);
         let dot = gtk::Box::builder().css_classes(["dot"]).valign(gtk::Align::Center).build();
         content.append(&dot);
-        content.append(&navigation_icon(&name));
-        content.append(&gtk::Label::new(Some(&title)));
+        content.append(&nav_label(&name, &title, show_text));
         let b = gtk::ToggleButton::builder().child(&content).tooltip_text(title.as_str()).build();
+        b.update_property(&[gtk::accessible::Property::Label(title.as_str())]);
         b.set_group(first.as_ref());
         first.get_or_insert_with(|| b.clone());
         let st = stack.clone();
@@ -130,7 +140,7 @@ fn tab_buttons(stack: &adw::ViewStack, bar: &gtk::Box, header: &adw::HeaderBar) 
         bar.append(&b);
         buttons.push((name, b));
     }
-    let settings = gtk::ToggleButton::builder().child(&navigation_icon("settings"))
+    let settings = gtk::ToggleButton::builder().child(&nav_label("settings", "Settings", show_text))
         .tooltip_text("Settings").css_classes(["flat", "settings-button"]).build();
     let previous = Rc::new(RefCell::new("console".to_owned()));
     let (st, last) = (stack.clone(), previous.clone());
@@ -157,5 +167,16 @@ fn tab_buttons(stack: &adw::ViewStack, bar: &gtk::Box, header: &adw::HeaderBar) 
     };
     sync(stack);
     stack.connect_visible_child_name_notify(sync);
+}
+
+fn nav_label(name: &str, title: &str, show_text: &adw::SwitchRow) -> gtk::Box {
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    let icon = navigation_icon(name);
+    let text = gtk::Label::new(Some(title));
+    show_text.bind_property("active", &icon, "visible").sync_create().invert_boolean().build();
+    show_text.bind_property("active", &text, "visible").sync_create().build();
+    content.append(&icon);
+    content.append(&text);
+    content
 }
 

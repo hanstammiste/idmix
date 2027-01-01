@@ -65,6 +65,8 @@ impl Eq {
         })
     }
 
+    pub fn preset_text(&self) -> String { self.host.to_text() }
+
     pub fn load_demo(&self) { self.host.load_demo(); self.refresh(); }
     pub fn attach(&self, serial: &str) { self.host.attach(serial); self.refresh(); }
     pub fn sync(&self, choice: SyncChoice) { self.host.sync(choice); self.refresh(); }

@@ -42,7 +42,7 @@ impl Source {
         let levels = match group {
             crate::MeterGroup::Mixes => mixes,
             crate::MeterGroup::Outputs => outputs,
-            crate::MeterGroup::Inputs => unreachable!(),
+            crate::MeterGroup::Inputs | crate::MeterGroup::Monitor => unreachable!(),
         };
         levels.get(first..first + 2).map(|p| p[0].max(p[1]))
     }

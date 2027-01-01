@@ -8,6 +8,7 @@ mod level_history;
 mod meter;
 mod mixer;
 mod prefs;
+mod presets;
 mod signalmap;
 mod smartgain;
 mod strip_controls;
@@ -40,6 +41,7 @@ const APP_ID: &str = "io.github.idmix";
 
 fn build(app: &adw::Application, demo: bool, writes_forced: bool) -> adw::ApplicationWindow {
     prefs::set_demo(demo);
+    prefs::apply_appearance(prefs::appearance());
     prefs::apply_fader_jump(prefs::fader_jump());
     let stack = adw::ViewStack::new();
     let switcher = gtk::Box::builder().spacing(2).css_classes(["tabs"]).visible(false).build();
@@ -112,10 +114,12 @@ fn build(app: &adw::Application, demo: bool, writes_forced: bool) -> adw::Applic
         glow: RefCell::default(),
         comp_graphs: RefCell::default(),
         input_levels: RefCell::new([f64::NEG_INFINITY; controls::METER_INPUTS.1 as usize]),
-        demo: Cell::new(false),
+        demo: Cell::new(demo),
         save_session: Cell::new(true),
         banner: adw::Banner::new("Read-only · To edit the iD2, turn on Allow changes in Settings."),
         write_access: settings::write_access(demo, writes_forced),
+        nav_text: settings::nav_text_row(),
+        peak_readout: settings::PeakReadout::new(),
         hardware_settings: RefCell::default(),
         serial: adw::ActionRow::builder().use_markup(false).title("Serial number").subtitle("Hidden").build(),
         serial_reveal: gtk::ToggleButton::builder().child(&chrome::navigation_icon("serial"))
@@ -123,11 +127,15 @@ fn build(app: &adw::Application, demo: bool, writes_forced: bool) -> adw::Applic
         firmware: adw::ActionRow::builder().use_markup(false).title("Firmware").build(),
     });
     let weak = Rc::downgrade(&ui);
-    mixer.on_link_changed(move |pair, on| {
+    mixer.on_link_changed(move |pair, on, user_edit| {
         if let Some(ui) = weak.upgrade()
             && ui.shown_at.get().is_some()
         {
-            ui.link_processing(pair, on);
+            if user_edit {
+                ui.link_processing(pair, on);
+            } else {
+                ui.reflect_link(pair, on);
+            }
         }
     });
     ui::sync_page(&ui);
@@ -191,12 +199,21 @@ fn build(app: &adw::Application, demo: bool, writes_forced: bool) -> adw::Applic
         .default_height(940)
         .content(&toasts)
         .build();
+    let weak = Rc::downgrade(&mixer);
+    window.connect_is_active_notify(move |window| {
+        if !window.is_active() && let Some(mixer) = weak.upgrade() {
+            mixer.cancel_audition();
+        }
+    });
+    let presets = presets::State::install(&window, &ui);
+    window.set_size_request(900, 640);
     // Added, not set: setting css-classes would drop GTK's own window classes (background).
     window.add_css_class("idmix");
     window.present();
 
     glib::spawn_future_local(async move {
         while let Ok(e) = erx.recv().await {
+            presets.observe(&e);
             ui.apply(e);
         }
     });
@@ -245,6 +262,8 @@ fn main() -> glib::ExitCode {
     // The simulated device runs as its own copy, next to the real app or another demo.
     let flags = if demo { gtk::gio::ApplicationFlags::NON_UNIQUE } else { gtk::gio::ApplicationFlags::default() };
     let app = adw::Application::builder().application_id(APP_ID).flags(flags).build();
+    app.set_accels_for_action(presets::OPEN, &["<Primary>o"]);
+    app.set_accels_for_action(presets::SAVE, &["<Primary>s"]);
     let quit = gtk::gio::SimpleAction::new("quit", None);
     let weak = app.downgrade();
     quit.connect_activate(move |_, _| {
