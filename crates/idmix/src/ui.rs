@@ -313,7 +313,9 @@ impl Ui {
                 self.updating.set(false);
             }
             Event::Meters { inputs, mixes, mut outputs } => {
-                let alt = alt_meters(self.values.borrow().get(&Ctl::Route(2)).map(|v| v.as_int()), &outputs, &mixes);
+                let value = |ctl| self.values.borrow().get(&ctl).map(|v| v.as_int());
+                let alt_on = value(Ctl::AltSpeakers) == Some(1);
+                let alt = alt_meters(value(Ctl::Route(2)), alt_on, value(Ctl::MonitorSource), &outputs, &mixes);
                 if let Some(alt) = alt {
                     outputs[2..4].copy_from_slice(&alt);
                 }
@@ -527,12 +529,20 @@ mod tests {
 
 
 /// The iD2's ALT meter slots repeat Main whatever ALT plays (seen on hardware), so take them from
-/// ALT's source. None for sources with no known meter: the ALT monitor bus and Virtual Thru.
-fn alt_meters(route: Option<i32>, outputs: &[f64], mixes: &[f64]) -> Option<[f64; 2]> {
+/// ALT's source. The ALT source is silent until the ALT switch is on, then shows the monitored mix.
+/// None for sources with no known meter: computer playback and Virtual Thru.
+fn alt_meters(route: Option<i32>, alt_on: bool, monitor: Option<i32>, outputs: &[f64], mixes: &[f64]) -> Option<[f64; 2]> {
+    let mix = |source| match source {
+        28 => Some(0),
+        30 => Some(2),
+        32 => Some(4),
+        _ => None,
+    };
     let (bus, first) = match route? {
         39 => (outputs, 0),
-        30 => (mixes, 2),
-        32 => (mixes, 4),
+        41 if !alt_on => return Some([idmix_core::controls::FLOOR_DB; 2]),
+        41 => (mixes, mix(monitor?)?),
+        source @ (30 | 32) => (mixes, mix(source)?),
         _ => return None,
     };
     Some([*bus.get(first)?, *bus.get(first + 1)?])
@@ -541,15 +551,20 @@ fn alt_meters(route: Option<i32>, outputs: &[f64], mixes: &[f64]) -> Option<[f64
 #[cfg(test)]
 mod alt_meter_tests {
     use super::alt_meters;
+    use idmix_core::controls::FLOOR_DB;
 
     #[test]
-    fn alt_meters_follow_the_routed_source() {
+    fn alt_meters_follow_the_routed_source_and_the_switch() {
         let (outputs, mixes) = ([1.0, 2.0, 9.0, 9.0, 5.0, 6.0], [10.0, 11.0, 12.0, 13.0, 14.0, 15.0]);
-        assert_eq!(alt_meters(Some(39), &outputs, &mixes), Some([1.0, 2.0]));
-        assert_eq!(alt_meters(Some(30), &outputs, &mixes), Some([12.0, 13.0]));
-        assert_eq!(alt_meters(Some(32), &outputs, &mixes), Some([14.0, 15.0]));
-        for unmetered in [None, Some(41), Some(14)] {
-            assert_eq!(alt_meters(unmetered, &outputs, &mixes), None);
-        }
+        let meters = |route, on, monitor| alt_meters(route, on, monitor, &outputs, &mixes);
+        assert_eq!(meters(Some(39), false, None), Some([1.0, 2.0]));
+        assert_eq!(meters(Some(30), false, Some(28)), Some([12.0, 13.0]));
+        assert_eq!(meters(Some(32), false, Some(28)), Some([14.0, 15.0]));
+        assert_eq!(meters(Some(41), false, Some(28)), Some([FLOOR_DB; 2]));
+        assert_eq!(meters(Some(41), true, Some(28)), Some([10.0, 11.0]));
+        assert_eq!(meters(Some(41), true, Some(30)), Some([12.0, 13.0]));
+        assert_eq!(meters(Some(41), true, Some(12)), None);
+        assert_eq!(meters(Some(14), true, Some(28)), None);
+        assert_eq!(meters(None, true, Some(28)), None);
     }
 }

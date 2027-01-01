@@ -32,7 +32,7 @@ Repository evidence: `AGENTS.md`, `PRODUCT.md`, `docs/ROADMAP.md`, `docs/PROTOCO
 
 | Feature | Official behaviour | idmix status | Effort | Risk to device |
 |---|---|---|---|---|
-| Actual Main/ALT speaker selection [H,N] | Mutually exclusive speaker selection, Main default; preserve ordinary routing. | **MISSING** — separate output gain/mute/routes are not an active Main/ALT selector. `MonitorSource` chooses a mix, not a speaker destination. | M | write |
+| Actual Main/ALT speaker selection [H,N] | Mutually exclusive speaker selection, Main default; preserve ordinary routing. | **DONE** — ALT key in the Monitor row; confirmed by ear by the owner. ALT trim is not offered. | M | write |
 | Reference-level value [N,S] | Store calibrated −128…0 dB monitor level; engage in software or FN. | **PARTIAL** — `Ctl::Reference` toggles engagement, but no stored reference-value control/editor/capture action. | M | write |
 | Manual monitor correction EQ [E] | Main/ALT profiles; choose L/R; up to 20 bands, fixed shelves plus added parametrics; frequency/gain/Q, per-band bypass. | **MISSING** — input EQ is not output correction; no output-correction backend/editor. Roadmap parks it. No measurement mic required for manual entry. | L | write |
 | Speaker alignment [E,R] | Correction profile includes independent speaker Trim and Delay. | **MISSING** — no output-correction trim/delay controls. Ordinary output volume is not equivalent profile trim. | M | write |

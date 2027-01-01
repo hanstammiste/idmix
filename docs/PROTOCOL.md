@@ -51,6 +51,8 @@ Request 7 uploads DSP filter coefficients (`0x41`, wValue `cs<<8 | ch`, wIndex `
 | FN button | 4 | 0 | 13 | i32 assignment word |
 | Mono channel | 4 | 0 | 18 | u8: 1 left, 0 centre, 2 right |
 | Reference level on | 4 | 0 | 20 | bool |
+| Output level pairs | 2 | 0/1, 2/3 | 1 | writing one side of a speaker pair changes both, but only the written side appears in the change queue (seen on outputs 3–4) |
+| Speaker select (ALT) | 4 | 0 | 7 | u8: 0 Main, 1 ALT. Outputs 3–4 must be routed from monitor ALT (41/42). ALT trim is (4, 0, 8), dB, not used by idmix |
 | Volume recall | 0 | 0 | 12 | bool; a host feature (the app restores the monitor level); the iD2 only stores the flag |
 | Mixer send (mix m, input n) | 5 | input 0–17 | 2m+1 left / 2m+2 right | dB (pan applied host-side) |
 | Mix master (m) | 6 | 2m left / 2m+1 right | 0 | dB |
@@ -76,4 +78,4 @@ Source codes: 0–1 mic inputs, 2–9 optical inputs, 12–17 computer playback 
 
 Mixes: 0 Main, 1 Mix A, 2 Mix B, 3 reverb send bus (inputs 0–15 only; the send follows the Main pan).
 
-Meter groups: 0 = inputs, after input processing (mic 1–2, optical 1–8, computer 1–6, reverb L/R); 1 = mix buses; 2 = outputs (Main L/R, ALT L/R, phones L/R). On the iD2 the ALT pair of group 2 repeats Main whatever ALT is routed from, so idmix takes the ALT meters from the routed mix bus (none for the ALT monitor bus or Virtual Thru). Output meters ignore the output level.
+Meter groups: 0 = inputs, after input processing (mic 1–2, optical 1–8, computer 1–6, reverb L/R); 1 = mix buses; 2 = outputs (Main L/R, ALT L/R, phones L/R). On the iD2 the ALT pair of group 2 repeats Main whatever ALT is routed from, so idmix takes the ALT meters from the routed mix bus (for the ALT monitor source: silent until ALT is selected, then the monitored mix; none for Virtual Thru). Output meters ignore the output level.

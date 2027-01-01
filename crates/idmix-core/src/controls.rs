@@ -126,6 +126,8 @@ pub enum Ctl {
     MonoChannel,
     MonitorSource,
     Reference,
+    /// Which speaker pair the monitor feeds: off = Main, on = ALT.
+    AltSpeakers,
     // Outputs (index = output record / routing destination)
     OutVolume(u8),
     OutMute(u8),
@@ -196,6 +198,7 @@ impl Ctl {
             MonoChannel => p(4, 0, 18),
             MonitorSource => p(4, 0, 12),
             Reference => p(4, 0, 20),
+            AltSpeakers => p(4, 0, 7),
             OutVolume(o) => p(2, o, 1),
             OutMute(o) => p(2, o, 2),
             Route(d) => p(2, d, 0),
@@ -263,12 +266,13 @@ impl Ctl {
 
     /// Settings idmix saves and restores. Device status is excluded, and so are the listening
     /// levels (monitor, outputs, headphones) and phantom power: those gate what you hear and
-    /// what a microphone receives, so a sync never changes them.
+    /// what a microphone receives, so a sync never changes them. Nor the speaker switch.
     pub fn syncable(self) -> bool {
         use Ctl::*;
         !matches!(
             self,
             SampleRate | ClockSource | DigitalLock | GlobalMuteActive | MonitorVolume | OutVolume(_) | Phantom(_) | TalkbackOn
+                | AltSpeakers
                 | SgTrigger | SgStatus | SgArmed(_) | SgResult(_)
         )
     }
@@ -327,6 +331,7 @@ impl Ctl {
                 Ctl::MidSide => "Mid/side",
                 Ctl::MonoChannel => "Mono channel",
                 Ctl::MonitorSource => "Monitor source",
+                Ctl::AltSpeakers => "ALT speakers",
                 Ctl::SgDuration => "Smartgain duration",
                 Ctl::SgCountdown => "Smartgain countdown",
                 Ctl::SgTrigger => "Smartgain trigger",
@@ -390,7 +395,7 @@ impl Ctl {
         let mut v = vec![
             SampleRate, ClockSource, DigitalLock, OpticalInMode, FrontMeterSource, GlobalMute,
             GlobalMuteActive, FnAssign, MonitorVolume, VolumeRecall, MonitorMute, Dim, DimAmount, Mono, MidSide,
-            MonoChannel, MonitorSource, Reference, ReverbDecay, ReverbDamping, ReverbBlend, TalkbackOn,
+            MonoChannel, MonitorSource, Reference, AltSpeakers, ReverbDecay, ReverbDamping, ReverbBlend, TalkbackOn,
             TalkbackSource, SgDuration, SgCountdown, SgTrigger, SgStatus,
         ];
         v.extend((0..OUTPUTS).flat_map(|o| [OutVolume(o), OutMute(o)]));

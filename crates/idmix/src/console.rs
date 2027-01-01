@@ -343,6 +343,10 @@ fn monitor_row(ui: &Rc<Ui>, header: &gtk::Box) -> gtk::Box {
         b.add_css_class("key-s");
         toggles.append(&b);
     }
+    let alt = key(ui, "ALT", Ctl::AltSpeakers);
+    alt.add_css_class("key-s");
+    alt.set_tooltip_text(Some("Monitor on the ALT speakers (outputs 3–4) instead of Main. Set the ALT output's source to ALT first."));
+    toggles.append(&alt);
     listening.append(&toggles);
     top.append(&listening);
     top.append(&ui.level_history.card);
@@ -422,14 +426,9 @@ fn outputs_row(ui: &Rc<Ui>) -> gtk::Box {
         col.append(&if pair == 3 { loopback_route(ui) } else { route(ui, title, pair as u8) });
         let faders = gtk::Box::builder().spacing(12).homogeneous(true).vexpand(true).build();
         match pair {
-            0 => {
-                faders.append(&output_fader(ui, "Left", &[0], &[0]));
-                faders.append(&output_fader(ui, "Right", &[1], &[1]));
-            }
-            1 => {
-                faders.append(&output_fader(ui, "Left", &[2], &[2]));
-                faders.append(&output_fader(ui, "Right", &[3], &[3]));
-            }
+            // One fader per speaker pair: the iD2 moves both sides together.
+            0 => faders.append(&output_fader(ui, "Level", &[0, 1], &[0, 1])),
+            1 => faders.append(&output_fader(ui, "Level", &[2, 3], &[2, 3])),
             2 => faders.append(&output_fader(ui, "Level", &[4], &[4, 5])),
             _ => {
                 col.append(&gtk::Label::builder().label("To computer\ninputs 11–12").xalign(0.0).css_classes(["dim-label-s"]).build());
