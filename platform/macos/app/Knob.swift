@@ -10,13 +10,15 @@ struct InputKnob: View {
     let format: String
     let logarithmic: Bool
     let editablePrecision: Int?
+    var size: CGFloat = 42
     @Environment(\.isEnabled) private var enabled
     /// Dial position and pointer height at the last drag event, while dragging.
     @LocalState private var drag: (position: Double, y: Double)?
     @GestureState private var dragging = false
 
     init(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, step: Double,
-         format: String, logarithmic: Bool = false, editablePrecision: Int? = nil) {
+         format: String, logarithmic: Bool = false, editablePrecision: Int? = nil, size: CGFloat = 42) {
+        self.size = size
         self.title = title; self.value = value; self.range = range; self.step = step
         self.format = format; self.logarithmic = logarithmic; self.editablePrecision = editablePrecision
     }
@@ -46,6 +48,8 @@ struct InputKnob: View {
             Text(title).font(.caption.weight(.medium)).accessibilityHidden(true)
             dial
                 .frame(width: 42, height: 42)
+                .scaleEffect(size / 42)
+                .frame(width: size, height: size)
                 .contentShape(.circle)
                 .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .updating($dragging) { _, active, _ in active = true }

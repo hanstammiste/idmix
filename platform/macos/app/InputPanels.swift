@@ -64,7 +64,7 @@ private struct InputPanel: View {
             }
             .controlSize(.small)
             .padding(16)
-            .frame(width: panel == .pre ? 384 : 560)
+            .frame(width: panel == .pre ? 384 : 640)
         }
     }
 }

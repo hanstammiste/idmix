@@ -87,6 +87,7 @@ private struct CompressorPanel: View {
                 .pickerStyle(.segmented)
                 .fixedSize()
             }
+            HStack(spacing: 14) {
             GeometryReader { proxy in
                 CompressorGraph(curve: current, meter: input.model.meters.inputs[input.index])
                     .contentShape(.rect)
@@ -106,16 +107,24 @@ private struct CompressorPanel: View {
                         }
                         .onEnded { _ in drag = nil })
             }
-            .frame(height: 160)
+            // The plot's margins make this frame a square grid.
+            .frame(width: FXPlot.squareSize.width, height: FXPlot.squareSize.height)
             .onChange(of: dragging) { _, active in if !active { drag = nil } }
             .help("Drag horizontally for threshold, or vertically for makeup gain")
             let percent = Binding { mix.wrappedValue * 100 } set: { mix.wrappedValue = $0 / 100 }
-            HStack(alignment: .top) {
-                InputKnob("Threshold", value: threshold, range: -60...0, step: 0.5, format: "%.1f dB")
-                InputKnob("Makeup", value: makeup, range: 0...12, step: 0.5, format: "%.1f dB")
-                InputKnob("Attack", value: input.number("CompAttack", default: 10), range: 3.4...1000, step: 0.5, format: "%.1f ms", logarithmic: true)
-                InputKnob("Release", value: input.number("CompRelease", default: 100), range: 3.4...10_000, step: 1, format: "%.0f ms", logarithmic: true)
-                InputKnob("Mix", value: percent, range: 0...100, step: 1, format: "%.0f %%")
+            VStack(spacing: 22) {
+                HStack(alignment: .top) {
+                    InputKnob("Threshold", value: threshold, range: -60...0, step: 0.5, format: "%.1f dB", size: 38)
+                    InputKnob("Makeup", value: makeup, range: 0...12, step: 0.5, format: "%.1f dB", size: 38)
+                    InputKnob("Mix", value: percent, range: 0...100, step: 1, format: "%.0f %%", size: 38)
+                }
+                HStack(alignment: .top) {
+                    InputKnob("Attack", value: input.number("CompAttack", default: 10), range: 3.4...1000, step: 0.5, format: "%.1f ms", logarithmic: true, size: 38)
+                    InputKnob("Release", value: input.number("CompRelease", default: 100), range: 3.4...10_000, step: 1, format: "%.0f ms", logarithmic: true, size: 38)
+                }
+                .padding(.horizontal, 40)
+            }
+            .frame(maxWidth: .infinity)
             }
         }
     }
@@ -182,36 +191,38 @@ private struct PhasePanel: View {
     let phase: EQInput.Phase
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Toggle("Variable phase", isOn: binding(\.enabled))
-                Spacer()
-                Toggle("Invert polarity (180°)", isOn: binding(\.polarity))
-            }
-            Canvas { context, size in
-                let limit: Double = phase.polarity ? 540 : 360
-                let plot = FXPlot(size: size, x: 0...1, y: -limit...0)
-                plot.grid(context, x: frequencyTicks, y: [-limit, -limit / 2, 0].map { ($0, "\(Int($0))°") })
-                if phase.enabled || phase.polarity {
-                    var samples = [Double](repeating: 0, count: responsePoints)
-                    idmix_phase_response(phase.enabled, phase.secondOrder, phase.degrees, phase.polarity, &samples)
-                    plot.trace(context, count: responsePoints, color: .accentColor) { i in
-                        plot.point(Double(i) / Double(responsePoints - 1), samples[i])
+        HStack(alignment: .top, spacing: 14) {
+                Canvas { context, size in
+                    let limit: Double = phase.polarity ? 540 : 360
+                    let plot = FXPlot(size: size, x: 0...1, y: -limit...0)
+                    plot.grid(context, x: frequencyTicks, y: [-limit, -limit / 2, 0].map { ($0, "\(Int($0))°") })
+                    if phase.enabled || phase.polarity {
+                        var samples = [Double](repeating: 0, count: responsePoints)
+                        idmix_phase_response(phase.enabled, phase.secondOrder, phase.degrees, phase.polarity, &samples)
+                        plot.trace(context, count: responsePoints, color: .accentColor) { i in
+                            plot.point(Double(i) / Double(responsePoints - 1), samples[i])
+                        }
+                    } else {
+                        context.stroke(Path { path in
+                            path.move(to: plot.point(0, 0)); path.addLine(to: plot.point(1, 0))
+                        }, with: .color(.secondary), lineWidth: 2)
                     }
-                } else {
-                    context.stroke(Path { path in
-                        path.move(to: plot.point(0, 0)); path.addLine(to: plot.point(1, 0))
-                    }, with: .color(.secondary), lineWidth: 2)
                 }
+                .frame(width: FXPlot.squareSize.width, height: FXPlot.squareSize.height)
+                .background(.primary.opacity(0.045), in: .rect(cornerRadius: 8))
+                .accessibilityLabel("Phase response including polarity")
+            VStack(alignment: .leading, spacing: 16) {
+                Toggle("Variable phase", isOn: binding(\.enabled))
+                Toggle("Invert polarity (180°)", isOn: binding(\.polarity))
+                Picker("Filter order", selection: binding(\.secondOrder)) {
+                    Text("First order").tag(false)
+                    Text("Second order").tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden()
+                InputKnob("Phase", value: binding(\.degrees), range: 0...180, step: 1, format: "%.0f°", editablePrecision: 0)
+                    .frame(width: 80)
             }
-            .frame(height: 144)
-            .background(.primary.opacity(0.045), in: .rect(cornerRadius: 8))
-            .accessibilityLabel("Phase response including polarity")
-            Picker("Filter order", selection: binding(\.secondOrder)) {
-                Text("First order").tag(false)
-                Text("Second order").tag(true)
-            }.pickerStyle(.segmented)
-            InputKnob("Phase", value: binding(\.degrees), range: 0...180, step: 1, format: "%.0f°", editablePrecision: 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

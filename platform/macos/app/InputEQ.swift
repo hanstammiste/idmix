@@ -20,6 +20,9 @@ struct FXPlot {
         self.x = x; self.y = y
     }
 
+    /// Frame in which the grid, inside the margins above, is square.
+    static let squareSize = CGSize(width: 280, height: 248)
+
     func point(_ xValue: Double, _ yValue: Double) -> CGPoint {
         CGPoint(x: rect.minX + rect.width * (xValue - x.lowerBound) / (x.upperBound - x.lowerBound),
                 y: rect.minY + rect.height * (y.upperBound - yValue) / (y.upperBound - y.lowerBound))
@@ -76,8 +79,22 @@ struct EqualizerPanel: View {
                     ForEach([3.0, 6, 12], id: \.self) { Text("±\(Int($0)) dB").tag($0) }
                 }.labelsHidden().fixedSize().help("Display range only; band gain reaches ±12 dB")
             }
-            EqualizerGraph(eq: eq, selected: $selected, span: displayRange, edit: write, reset: reset)
-                .frame(height: 164)
+            HStack(spacing: 10) {
+                EqualizerGraph(eq: eq, selected: $selected, span: displayRange, edit: write, reset: reset)
+                VStack {
+                    InputKnob("Frequency", value: binding(\.freq), range: 20...20_000, step: 1, format: "%.0f Hz",
+                              logarithmic: true, editablePrecision: 0, size: 34)
+                    Spacer(minLength: 4)
+                    InputKnob("Gain", value: binding(\.gainDb), range: -12...12, step: 0.1, format: "%+.1f dB",
+                              editablePrecision: 1, size: 34)
+                        .disabled(!eq.bands[selected].supportsGain)
+                    Spacer(minLength: 4)
+                    InputKnob("Q", value: binding(\.q), range: 0.5...12, step: 0.05, format: "%.2f",
+                              logarithmic: true, editablePrecision: 2, size: 34)
+                }
+                .frame(width: 74)
+            }
+            .frame(height: 248)
             Picker("Band", selection: $selected) {
                 ForEach(eq.bands.indices, id: \.self) { i in
                     Text("\(i + 1) · \(eq.bands[i].enabled ? "On" : "Off")").tag(i)
@@ -90,14 +107,6 @@ struct EqualizerPanel: View {
                 Spacer()
                 Toggle("Enabled", isOn: binding(\.enabled)).accessibilityLabel("Enable band \(selected + 1)")
                 Button("Reset Band") { reset(selected) }
-            }
-            HStack(alignment: .top) {
-                InputKnob("Frequency", value: binding(\.freq), range: 20...20_000, step: 1, format: "%.0f Hz",
-                          logarithmic: true, editablePrecision: 0)
-                InputKnob("Gain", value: binding(\.gainDb), range: -12...12, step: 0.1, format: "%+.1f dB", editablePrecision: 1)
-                    .disabled(!eq.bands[selected].supportsGain)
-                InputKnob("Q", value: binding(\.q), range: 0.5...12, step: 0.05, format: "%.2f",
-                          logarithmic: true, editablePrecision: 2)
             }
         }
     }
