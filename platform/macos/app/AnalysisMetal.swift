@@ -368,7 +368,7 @@ final class AnalysisMetalView: MTKView {
         let begin = max(reset, submitted - 1, ring.consumed.load(ordering: .acquiring))
         let draw = end > submitted && end - begin > 1
         if draw {
-            let radius = max(1, min(bounds.width, bounds.height) / 2 - 22)
+            let radius = max(1, min(bounds.width, bounds.height) / 2 - 2)
             var scale = SIMD2(Float(2 * radius / max(1, bounds.width)), Float(2 * radius / max(1, bounds.height)))
             var start = UInt32(begin & (AnalysisVertexRing.capacity - 1))
             encoder.setRenderPipelineState(gfx.trace)

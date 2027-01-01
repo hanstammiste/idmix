@@ -29,7 +29,7 @@ struct AnalysisVectorPlot: View {
             .overlay {
                 Canvas { ctx, size in
                     let center = CGPoint(x: size.width / 2, y: size.height / 2)
-                    let radius = max(1, min(size.width, size.height) / 2 - 22)
+                    let radius = max(1, min(size.width, size.height) / 2 - 2)
                     func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
                         CGPoint(x: center.x + x * radius, y: center.y - y * radius)
                     }
@@ -42,11 +42,14 @@ struct AnalysisVectorPlot: View {
                     ctx.stroke(frame, with: .color(gridInk), lineWidth: 0.8)
                     line(ctx, from: point(-0.65, -0.65), to: point(0.65, 0.65), color: gridInk.opacity(0.6))
                     line(ctx, from: point(-0.65, 0.65), to: point(0.65, -0.65), color: gridInk.opacity(0.6))
-                    axis(ctx, settings.xyMode ? "L" : "M", center.x, center.y - radius - 10)
-                    axis(ctx, settings.xyMode ? "R" : "S", center.x + radius + 10, center.y)
+                    axis(ctx, settings.xyMode ? "L" : "M", center.x + 12, center.y - radius + 8)
+                    axis(ctx, settings.xyMode ? "R" : "S", center.x + radius - 8, center.y - 12)
                 }.allowsHitTesting(false)
             }
             .clipShape(.rect(cornerRadius: 5))
+            // A square box, so the diamond reaches all four sides without being stretched.
+            .aspectRatio(1, contentMode: .fit)
+            .frame(maxWidth: .infinity)
             .accessibilityLabel(settings.xyMode ? "Left and right vector scope" : "Mid and side vector scope")
     }
 }
