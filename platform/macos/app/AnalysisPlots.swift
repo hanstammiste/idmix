@@ -141,7 +141,7 @@ struct AnalysisTotalyser: View {
             }
             .frame(minHeight: 105, idealHeight: 130)
             HStack(spacing: 5) {
-                number("Peak L", levels.peak.0); number("Peak R", levels.peak.1)
+                number("Peak L", levels.peak_hold.0); number("Peak R", levels.peak_hold.1)
                 number("RMS L", levels.rms.0); number("RMS R", levels.rms.1)
                 number("Correlation", levels.correlation, db: false)
             }

@@ -30,7 +30,7 @@ struct AnalysisSettings: Codable, Equatable, Sendable {
     var decodeMS = false
     var xyMode = false
     var autoGain = true
-    var agcRise = 0.2
+    var agcRise = 5.0
     var phaseMeter = true
     var phaseIntegration = 0.5
     var channel = Channel.mid
@@ -388,10 +388,11 @@ private final class AnalysisMeasurement {
             var peak = 0.05
             for i in 0..<count {
                 let l = Double(left[i]), r = Double(right[i])
-                peak = trace.xyMode ? max(peak, abs(l), abs(r)) : max(peak, abs(l + r) * 0.5, abs(l - r) * 0.5)
+                // The larger channel is what reaches the edge of the square (X/Y) or the diamond (M/S).
+                peak = max(peak, abs(l), abs(r))
             }
-            let tau = peak > envelope ? trace.agcRise : max(0.25, trace.release)
-            envelope += (peak - envelope) * -expm1(-Double(count) / (rate * tau))
+            // Gain drops at once so nothing is drawn outside the plot, and rises over the AGC time.
+            envelope = max(peak, envelope + (peak - envelope) * -expm1(-Double(count) / (rate * trace.agcRise)))
             gain = Float(0.92 / envelope)
         }
         output.scope.append(left, right, frames: count, xy: trace.xyMode, gain: gain)

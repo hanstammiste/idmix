@@ -13,7 +13,7 @@ struct AnalysisControlPanel: View {
                     Toggle("Decode M/S", isOn: $settings.decodeMS)
                     Toggle("X/Y mode", isOn: $settings.xyMode)
                     Toggle("Auto gain", isOn: $settings.autoGain)
-                    seconds("AGC rise time", $settings.agcRise, in: 0.1...3).disabled(!settings.autoGain)
+                    seconds("AGC rise time", $settings.agcRise, in: 0.1...10).disabled(!settings.autoGain)
                     Toggle("Show phase meter", isOn: $settings.phaseMeter)
                     seconds("Phase integration time", $settings.phaseIntegration, in: 0.1...3).disabled(!settings.phaseMeter)
                 }
