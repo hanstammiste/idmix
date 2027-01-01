@@ -24,6 +24,7 @@ typedef struct {
 typedef struct {
     float peak[2], peak_hold[2], rms[2], correlation, bands[IDMIX_BANDS], band_peaks[IDMIX_BANDS];
     float lufs_momentary, lufs_short_term, lufs_integrated;
+    float true_peak[2];
 } IdmixLevels;
 typedef struct IdmixAnalyzer IdmixAnalyzer;
 IdmixAnalyzer *idmix_analyzer_new(double sample_rate);

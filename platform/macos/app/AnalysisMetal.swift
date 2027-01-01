@@ -181,6 +181,7 @@ final class AnalysisGraphics: @unchecked Sendable {
         struct Levels {
             float peak[2], hold[2], rms[2], correlation, bands[36], bandHold[36];
             float lufsMomentary, lufsShortTerm, lufsIntegrated;
+            float truePeak[2];
         };
         fragment half4 meter(Quad q [[stage_in]], constant Levels &levels [[buffer(0)]],
                              constant uint2 &mode [[buffer(1)]], constant float2 &size [[buffer(2)]]) {

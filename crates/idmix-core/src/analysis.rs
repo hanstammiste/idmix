@@ -44,6 +44,7 @@ pub struct Levels {
     pub lufs_momentary: f32,
     pub lufs_short_term: f32,
     pub lufs_integrated: f32,
+    pub true_peak: [f32; 2],
 }
 
 fn db(power: f64) -> f32 {
@@ -434,6 +435,93 @@ impl Loudness {
     }
 }
 
+const TRUE_PEAK_TAPS: usize = 48;
+const TRUE_PEAK_DELAY: usize = TRUE_PEAK_TAPS / 2;
+
+struct TruePeak {
+    phases: Vec<[f64; TRUE_PEAK_TAPS]>,
+    history: [Stereo; TRUE_PEAK_TAPS],
+    next: usize,
+    skip: usize,
+    peak: Stereo,
+}
+
+impl TruePeak {
+    fn new(rate: f64) -> Self {
+        let factor = if rate <= 48_000.0 {
+            4
+        } else if rate <= 96_000.0 {
+            2
+        } else {
+            1
+        };
+        // BS.1770 Annex 2 oversampling: the integer phase is the input itself.
+        // Blackman-window the fractional delays and normalize each phase at DC.
+        let phases = (1..factor)
+            .map(|phase| {
+                let center = (TRUE_PEAK_DELAY - 1) as f64 + f64::from(phase) / f64::from(factor);
+                let mut taps = std::array::from_fn(|i| {
+                    let x = std::f64::consts::PI * (i as f64 - center);
+                    let angle = x / TRUE_PEAK_DELAY as f64;
+                    x.sin() / x * (0.42 + 0.5 * angle.cos() + 0.08 * (2.0 * angle).cos())
+                });
+                let dc: f64 = taps.iter().sum();
+                for tap in &mut taps {
+                    *tap /= dc;
+                }
+                taps
+            })
+            .collect();
+        Self {
+            phases,
+            history: [[0.0; 2]; TRUE_PEAK_TAPS],
+            next: 0,
+            skip: TRUE_PEAK_DELAY,
+            peak: [0.0; 2],
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, input: Stereo) {
+        self.peak[0] = self.peak[0].max(input[0].abs());
+        self.peak[1] = self.peak[1].max(input[1].abs());
+        if self.phases.is_empty() {
+            return;
+        }
+
+        self.history[self.next] = input;
+        self.next = (self.next + 1) % TRUE_PEAK_TAPS;
+        if self.skip != 0 {
+            self.skip -= 1;
+            return;
+        }
+        let (newer, older) = self.history.split_at(self.next);
+        for taps in &self.phases {
+            let (early, late) = taps.split_at(older.len());
+            let mut left = 0.0;
+            let mut right = 0.0;
+            for (&[l, r], &h) in older.iter().zip(early).chain(newer.iter().zip(late)) {
+                left += l * h;
+                right += r * h;
+            }
+            self.peak[0] = self.peak[0].max(left.abs());
+            self.peak[1] = self.peak[1].max(right.abs());
+        }
+    }
+
+    fn reset_maximum(&mut self) {
+        self.peak = [0.0; 2];
+        // Keep the filter continuous, but skip delayed peaks from before the reset.
+        self.skip = TRUE_PEAK_DELAY;
+    }
+
+    fn reset(&mut self) {
+        self.reset_maximum();
+        self.history.fill([0.0; 2]);
+        self.next = 0;
+    }
+}
+
 pub struct Analyzer {
     rate: f64,
     plus3: bool,
@@ -451,6 +539,7 @@ pub struct Analyzer {
     peak_hold: [Hold; 2],
     bands: Vec<Band>,
     loudness: Loudness,
+    true_peak: TruePeak,
     spectrum: Vec<Complex>,
     derivative: Vec<Complex>,
     rows: Vec<f64>,
@@ -485,6 +574,7 @@ impl Analyzer {
             peak_hold: Default::default(),
             bands,
             loudness: Loudness::new(rate),
+            true_peak: TruePeak::new(rate),
             spectrum: vec![Complex::default(); MAX_FFT],
             derivative: vec![Complex::default(); MAX_FFT],
             rows: Vec::new(),
@@ -568,6 +658,7 @@ impl Analyzer {
                 self.peak[ch] = power.max(release(self.peak[ch], self.decay));
                 self.peak_hold[ch].update(power, self.frame, self.hold_frames, self.decay);
             }
+            self.true_peak.process(input);
             // A sub-floor pilot keeps the recursive filter states out of denormal territory.
             let pilot = if self.frame & 2 == 0 { 1e-24 } else { -1e-24 };
             let input = input.map(|sample| sample + pilot);
@@ -598,6 +689,7 @@ impl Analyzer {
             lufs_momentary: (lufs(self.loudness.mean(MOMENTARY_CHUNKS)) as f32).max(FLOOR),
             lufs_short_term: (lufs(self.loudness.mean(LONG_WINDOW)) as f32).max(FLOOR),
             lufs_integrated: self.loudness.integrated.value,
+            true_peak: self.true_peak.peak.map(|peak| db(peak * peak)),
         };
         for (i, band) in self.bands.iter().enumerate() {
             levels.bands[i] = db(band.power() * scale);
@@ -608,10 +700,12 @@ impl Analyzer {
 
     pub fn reset_loudness(&mut self) {
         self.loudness.reset_integrated();
+        self.true_peak.reset_maximum();
     }
 
     pub fn reset(&mut self) {
         self.loudness.reset();
+        self.true_peak.reset();
         self.frame = 0;
         self.filled = 0;
         self.rms = Window::default();
@@ -1008,6 +1102,51 @@ mod tests {
     }
 
     #[test]
+    fn true_peak_recovers_inter_sample_peaks() {
+        for rate in [RATE, 96_000] {
+            let mut analyzer = Analyzer::new(rate as f64);
+            let sine = tone(rate, rate / 20, rate as f64 / 4.0, 0.5, PI / 4.0);
+            let zero = vec![0.0; sine.len()];
+            analyzer.process(&sine, &zero);
+            let levels = analyzer.levels();
+            assert!((-6.4..=-5.8).contains(&levels.true_peak[0]), "{:?}", levels.true_peak);
+            close(levels.peak[0], -9.03, 0.1);
+            assert_eq!(levels.true_peak[1], FLOOR);
+
+            analyzer.reset_loudness();
+            let reset = analyzer.levels();
+            assert_eq!(reset.true_peak, [FLOOR; 2]);
+            assert_eq!(reset.peak_hold, levels.peak_hold);
+            // Do not republish delayed peaks from before the reset.
+            analyzer.process(&zero[..TRUE_PEAK_DELAY], &zero[..TRUE_PEAK_DELAY]);
+            assert_eq!(analyzer.levels().true_peak, [FLOOR; 2]);
+
+            analyzer.reset();
+            let sine = tone(rate, sine.len(), 1000.0, 0.5, 0.0);
+            analyzer.process(&zero, &sine);
+            let levels = analyzer.levels();
+            assert_eq!(levels.true_peak[0], FLOOR);
+            close(levels.true_peak[1], levels.peak_hold[1], 0.1);
+            close(levels.true_peak[1], -6.02, 0.1);
+        }
+    }
+
+    #[test]
+    fn true_peak_handles_impulses_and_nonfinite_samples() {
+        for rate in [48_000.0, 192_000.0] {
+            let mut analyzer = Analyzer::new(rate);
+            analyzer.process(&[f32::NAN], &[f32::NEG_INFINITY]);
+            assert_eq!(analyzer.levels().true_peak, [FLOOR; 2]);
+            analyzer.process(&[0.75], &[0.25]);
+            let zero = [0.0; TRUE_PEAK_TAPS];
+            analyzer.process(&zero, &zero);
+            let [left, right] = analyzer.levels().true_peak;
+            close(left, -2.50, 0.1);
+            close(right, -12.04, 0.1);
+        }
+    }
+
+    #[test]
     fn uneven_blocks_and_reset_preserve_stream_semantics() {
         let left = tone(RATE, RATE * 3 + 517, 1234.0, 0.3, 0.0);
         let right = tone(RATE, left.len(), 1234.0, 0.4, 0.7);
@@ -1027,6 +1166,7 @@ mod tests {
         assert_eq!(a.bands, b.bands);
         assert_eq!(a.band_peaks, b.band_peaks);
         assert_eq!(loudness(a), loudness(b));
+        assert_eq!(a.true_peak, b.true_peak);
         let mut a_column = [FLOOR; 256];
         let mut b_column = [FLOOR; 256];
         one.column(2, MAX_FFT, true, 20.0, 20_000.0, &mut a_column);
@@ -1041,6 +1181,7 @@ mod tests {
         assert_eq!(b.bands, [FLOOR; BANDS]);
         assert_eq!(b.band_peaks, [FLOOR; BANDS]);
         assert_eq!(loudness(b), [FLOOR; 3]);
+        assert_eq!(b.true_peak, [FLOOR; 2]);
         many.column(2, MAX_FFT, false, 20.0, 20_000.0, &mut b_column);
         assert_eq!(b_column, [FLOOR; 256]);
     }

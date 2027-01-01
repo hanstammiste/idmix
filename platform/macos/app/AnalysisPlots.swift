@@ -138,35 +138,43 @@ struct AnalysisOverview: View {
                     AnalysisVectorPlot(presentation: presentation, settings: AnalysisSettings(), ticker: ticker)
                         .frame(width: row, height: row)
                     AnalysisBarPlot(presentation: presentation, ticker: ticker, rate: nil)
-                VStack(spacing: 5) {
-                    HStack(spacing: 5) { number("Peak L", levels.peak_hold.0); number("Peak R", levels.peak_hold.1) }
-                    HStack(spacing: 5) { number("RMS L", levels.rms.0); number("RMS R", levels.rms.1) }
-                    number("Stereo correlation", levels.correlation, digits: 3, unit: "")
-                    AnalysisPhaseMeter(presentation: presentation, correlation: levels.correlation, ticker: ticker)
-                    HStack {
-                        Text("Loudness (LUFS)").font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Reset") { session.resetLoudness() }
-                            .controlSize(.small)
-                            .help("Reset integrated loudness")
-                            .accessibilityLabel("Reset integrated loudness")
+                    VStack(spacing: Self.numberSpacing) {
+                        HStack(spacing: 5) { number("Peak L", levels.peak_hold.0); number("Peak R", levels.peak_hold.1) }
+                        HStack(spacing: 5) {
+                            truePeak("True peak L", levels.true_peak.0)
+                            truePeak("True peak R", levels.true_peak.1)
+                        }
+                        .frame(height: Self.truePeakRow)
+                        HStack(spacing: 5) { number("RMS L", levels.rms.0); number("RMS R", levels.rms.1) }
+                        number("Stereo correlation", levels.correlation, digits: 3, unit: "")
+                        AnalysisPhaseMeter(presentation: presentation, correlation: levels.correlation, ticker: ticker)
+                        HStack {
+                            Text("Loudness (LUFS)").font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Reset") { session.resetLoudness() }
+                                .controlSize(.small)
+                                .help("Reset integrated loudness and true peak")
+                                .accessibilityLabel("Reset integrated loudness and true peak")
+                        }
+                        HStack(spacing: 5) {
+                            loudness("M", "Momentary loudness", levels.lufs_momentary)
+                            loudness("S", "Short-term loudness", levels.lufs_short_term)
+                            loudness("I", "Integrated loudness", levels.lufs_integrated)
+                        }
+                        Spacer(minLength: 0)
                     }
-                    HStack(spacing: 5) {
-                        loudness("M", "Momentary loudness", levels.lufs_momentary)
-                        loudness("S", "Short-term loudness", levels.lufs_short_term)
-                        loudness("I", "Integrated loudness", levels.lufs_integrated)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .frame(width: Self.side)
+                    .frame(width: Self.side)
                 }
                 .frame(height: row)
             }
         }
     }
 
+    private static let truePeakRow: CGFloat = 41
+    private static let numberSpacing: CGFloat = 5
+    static let minimumWindowHeight: CGFloat = 600 + truePeakRow + numberSpacing
     /// Height the number column needs, and the narrowest the level bars may be.
-    private static let row: CGFloat = 280
+    private static let row: CGFloat = 280 + truePeakRow + numberSpacing
     private static let bars: CGFloat = 130
     private static let side: CGFloat = 200
 
@@ -179,15 +187,21 @@ struct AnalysisOverview: View {
             .help(name)
     }
 
+    private func truePeak(_ label: String, _ value: Float) -> some View {
+        let display = value > -200 ? value.formatted(.number.precision(.fractionLength(2))) + " dBTP" : "—"
+        return number(label, display: display, color: value > -1 ? .orange : .primary)
+    }
+
     private func number(_ label: String, _ value: Float, digits: Int = 2, unit: String = " dB") -> some View {
         number(label, display: value.formatted(.number.precision(.fractionLength(digits))) + unit)
     }
 
-    private func number(_ label: String, display: String) -> some View {
+    private func number(_ label: String, display: String, color: Color = .primary) -> some View {
         VStack(spacing: 2) {
             Text(label).font(.caption).foregroundStyle(.secondary)
             Text(display)
                 .font(.system(.callout, design: .monospaced))
+                .foregroundStyle(color)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 5)
