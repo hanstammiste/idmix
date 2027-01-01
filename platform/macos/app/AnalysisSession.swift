@@ -466,6 +466,9 @@ private final class StereoScratch {
 
 private final class AnalysisDemo {
     static let rate = 48_000.0
+    private static let bass = [55.0, 55, 65.4, 49]
+    private static let melody = [440.0, 523.3, 659.3, 880, 784, 659.3, 1046.5, 587.3]
+    private static let pads = [220.0, 277.2, 329.6, 415.3]
     private let samples = StereoScratch(capacity: 4096)
     private let gaps = [UInt8](repeating: 0, count: 4096)
     private var index = 0
@@ -477,10 +480,28 @@ private final class AnalysisDemo {
             let frames = min(end - index, samples.capacity)
             for i in 0..<frames {
                 let time = Double(index + i) / Self.rate
-                let common = 0.45 * sin(2 * .pi * 110 * time) + 0.24 * sin(2 * .pi * (460 * time + 26 * sin(0.7 * time)))
-                let spread = 0.22 * sin(2 * .pi * 221 * time) * cos(0.9 * time)
-                samples.left[i] = Float(common + spread)
-                samples.right[i] = Float(common - spread + 0.09 * sin(2 * .pi * 2800 * time))
+                // A small loop (kick, bass, melody, pads, hats) so every analysis view has something to show.
+                let beat = time.truncatingRemainder(dividingBy: 0.5)
+                let step = Int(time / 0.25)
+                let kick = 0.5 * exp(-9 * beat) * sin(2 * .pi * (48 * beat + 4 * (1 - exp(-30 * beat))))
+                let bass = 0.16 * sin(2 * .pi * Self.bass[(step / 4) % Self.bass.count] * time)
+                let note = Self.melody[step % Self.melody.count]
+                let pluck = exp(-7 * time.truncatingRemainder(dividingBy: 0.25))
+                let hat = exp(-45 * time.truncatingRemainder(dividingBy: 0.125)) * 0.13
+                var left = kick + bass, right = kick + bass
+                for partial in 1...14 {
+                    let level = 0.13 * pluck / Double(partial)
+                    left += level * sin(2 * .pi * note * Double(partial) * time)
+                    right += level * sin(2 * .pi * note * Double(partial) * 1.004 * time)
+                }
+                for (k, pad) in Self.pads.enumerated() {
+                    left += 0.05 * sin(2 * .pi * pad * time + sin(1.3 * time + Double(k)))
+                    right += 0.05 * sin(2 * .pi * pad * 1.006 * time - sin(1.1 * time + Double(k)))
+                }
+                left += hat * Double.random(in: -1...1)
+                right += hat * Double.random(in: -1...1)
+                samples.left[i] = Float(0.95 * tanh(left))
+                samples.right[i] = Float(0.95 * tanh(right))
             }
             gaps.withUnsafeBufferPointer { body(samples.left, samples.right, $0.baseAddress!, frames) }
             index += frames

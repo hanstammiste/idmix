@@ -117,6 +117,7 @@ struct MonitorKnob: View {
     @Binding var value: Double
     let nudge: (Double, Int) -> Double
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.colorScheme) private var scheme
     @LocalState private var live: Double?
     @LocalState private var start: Double?
     @LocalState private var sent = Date.distantPast
@@ -191,29 +192,32 @@ struct MonitorKnob: View {
         }
     }
 
-    /// Black face, a ring of level slits open at the bottom, and a knurled knob.
+    /// A ring of level slits open at the bottom around a knurled knob: black, or off-white in light mode.
     private var face: some View {
         let slits = 27
+        let light = scheme == .light
+        let ink: Color = light ? .black : .white
+        func gray(_ dark: Double, _ bright: Double) -> Color { Color(white: light ? bright : dark) }
         return ZStack {
-            Circle().fill(Color(white: 0.06))
-            Circle().strokeBorder(.white.opacity(0.14), lineWidth: 1)
+            Circle().fill(gray(0.06, 0.93))
+            Circle().strokeBorder(ink.opacity(0.14), lineWidth: 1)
             ForEach(0..<slits, id: \.self) { i in
                 let lit = turn > 0 && Double(i) / Double(slits - 1) <= turn + 0.0001
-                Capsule().fill(.white.opacity(lit ? 0.95 : 0.16))
+                Capsule().fill(ink.opacity(lit ? (light ? 0.8 : 0.95) : 0.16))
                     .frame(width: 3.5, height: 12)
                     .offset(y: -68)
                     .rotationEffect(.degrees(-135 + 270 * Double(i) / Double(slits - 1)))
             }
             ZStack {
-                Circle().fill(Color(white: 0.03))
+                Circle().fill(gray(0.03, 0.9))
                 // Knurled edge.
-                Circle().strokeBorder(Color(white: 0.26), style: StrokeStyle(lineWidth: 5, dash: [2, 2.4]))
-                Circle().fill(LinearGradient(colors: [Color(white: 0.24), Color(white: 0.11)], startPoint: .top, endPoint: .bottom))
+                Circle().strokeBorder(gray(0.26, 0.72), style: StrokeStyle(lineWidth: 5, dash: [2, 2.4]))
+                Circle().fill(LinearGradient(colors: [gray(0.24, 0.99), gray(0.11, 0.88)], startPoint: .top, endPoint: .bottom))
                     .padding(6)
-                Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.5).padding(6)
+                Circle().strokeBorder(ink.opacity(0.18), lineWidth: 0.5).padding(6)
             }
             .frame(width: 100, height: 100)
-            .shadow(color: .black.opacity(0.7), radius: 5, y: 3)
+            .shadow(color: .black.opacity(light ? 0.25 : 0.7), radius: 5, y: 3)
         }
         .frame(width: 168, height: 168)
     }
