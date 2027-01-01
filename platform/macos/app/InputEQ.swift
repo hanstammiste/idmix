@@ -20,8 +20,8 @@ struct FXPlot {
         self.x = x; self.y = y
     }
 
-    /// Frame in which the grid, inside the margins above, is square.
-    static let squareSize = CGSize(width: 280, height: 248)
+    /// Frame of this height in which the grid, inside the margins above, is square.
+    static func squareSize(height: CGFloat) -> CGSize { CGSize(width: height + 32, height: height) }
 
     func point(_ xValue: Double, _ yValue: Double) -> CGPoint {
         CGPoint(x: rect.minX + rect.width * (xValue - x.lowerBound) / (x.upperBound - x.lowerBound),
@@ -83,18 +83,19 @@ struct EqualizerPanel: View {
                 EqualizerGraph(eq: eq, selected: $selected, span: displayRange, edit: write, reset: reset)
                 VStack {
                     InputKnob("Frequency", value: binding(\.freq), range: 20...20_000, step: 1, format: "%.0f Hz",
-                              logarithmic: true, editablePrecision: 0, size: 34)
+                              logarithmic: true, editablePrecision: 0, size: 40)
                     Spacer(minLength: 4)
                     InputKnob("Gain", value: binding(\.gainDb), range: -12...12, step: 0.1, format: "%+.1f dB",
-                              editablePrecision: 1, size: 34)
+                              editablePrecision: 1, size: 40)
                         .disabled(!eq.bands[selected].supportsGain)
                     Spacer(minLength: 4)
                     InputKnob("Q", value: binding(\.q), range: 0.5...12, step: 0.05, format: "%.2f",
-                              logarithmic: true, editablePrecision: 2, size: 34)
+                              logarithmic: true, editablePrecision: 2, size: 40)
                 }
                 .frame(width: 74)
             }
-            .frame(height: 248)
+            // Takes whatever height the other rows leave.
+            .frame(maxHeight: .infinity)
             Picker("Band", selection: $selected) {
                 ForEach(eq.bands.indices, id: \.self) { i in
                     Text("\(i + 1) · \(eq.bands[i].enabled ? "On" : "Off")").tag(i)

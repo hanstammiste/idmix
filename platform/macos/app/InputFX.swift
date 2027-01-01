@@ -108,23 +108,27 @@ private struct CompressorPanel: View {
                         .onEnded { _ in drag = nil })
             }
             // The plot's margins make this frame a square grid.
-            .frame(width: FXPlot.squareSize.width, height: FXPlot.squareSize.height)
+            .frame(width: FXPlot.squareSize(height: 326).width, height: 326)
             .onChange(of: dragging) { _, active in if !active { drag = nil } }
             .help("Drag horizontally for threshold, or vertically for makeup gain")
             let percent = Binding { mix.wrappedValue * 100 } set: { mix.wrappedValue = $0 / 100 }
-            VStack(spacing: 22) {
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
                 HStack(alignment: .top) {
-                    InputKnob("Threshold", value: threshold, range: -60...0, step: 0.5, format: "%.1f dB", size: 38)
-                    InputKnob("Makeup", value: makeup, range: 0...12, step: 0.5, format: "%.1f dB", size: 38)
-                    InputKnob("Mix", value: percent, range: 0...100, step: 1, format: "%.0f %%", size: 38)
+                    InputKnob("Threshold", value: threshold, range: -60...0, step: 0.5, format: "%.1f dB", size: 58)
+                    InputKnob("Makeup", value: makeup, range: 0...12, step: 0.5, format: "%.1f dB", size: 58)
+                    InputKnob("Mix", value: percent, range: 0...100, step: 1, format: "%.0f %%", size: 58)
                 }
+                Spacer(minLength: 0)
                 HStack(alignment: .top) {
-                    InputKnob("Attack", value: input.number("CompAttack", default: 10), range: 3.4...1000, step: 0.5, format: "%.1f ms", logarithmic: true, size: 38)
-                    InputKnob("Release", value: input.number("CompRelease", default: 100), range: 3.4...10_000, step: 1, format: "%.0f ms", logarithmic: true, size: 38)
+                    InputKnob("Attack", value: input.number("CompAttack", default: 10), range: 3.4...1000, step: 0.5, format: "%.1f ms", logarithmic: true, size: 58)
+                    InputKnob("Release", value: input.number("CompRelease", default: 100), range: 3.4...10_000, step: 1, format: "%.0f ms", logarithmic: true, size: 58)
                 }
-                .padding(.horizontal, 40)
+                .padding(.horizontal, 30)
+                Spacer(minLength: 0)
             }
             .frame(maxWidth: .infinity)
+            .frame(height: 326)
             }
         }
     }
@@ -208,7 +212,7 @@ private struct PhasePanel: View {
                         }, with: .color(.secondary), lineWidth: 2)
                     }
                 }
-                .frame(width: FXPlot.squareSize.width, height: FXPlot.squareSize.height)
+                .frame(width: FXPlot.squareSize(height: 360).width, height: 360)
                 .background(.primary.opacity(0.045), in: .rect(cornerRadius: 8))
                 .accessibilityLabel("Phase response including polarity")
             VStack(alignment: .leading, spacing: 16) {
@@ -219,10 +223,12 @@ private struct PhasePanel: View {
                     Text("Second order").tag(true)
                 }
                 .pickerStyle(.segmented).labelsHidden()
-                InputKnob("Phase", value: binding(\.degrees), range: 0...180, step: 1, format: "%.0f°", editablePrecision: 0)
-                    .frame(width: 80)
+                Spacer(minLength: 0)
+                InputKnob("Phase", value: binding(\.degrees), range: 0...180, step: 1, format: "%.0f°", editablePrecision: 0, size: 96)
+                Spacer(minLength: 0)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 360)
         }
     }
 
