@@ -10,7 +10,7 @@ depends=('gtk4' 'libadwaita' 'fontconfig' 'curl')
 makedepends=('cargo')
 optdepends=('pipewire: sample rate changes' 'alsa-utils: clock source changes')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('534373313f4510cb5e00ec6cf0eaf62b087db6d5efaac518d607ab739c5295ac')
+sha256sums=('7b4506d6a25a072ebf71155b8fa84e8cc6768a77f26cd0317ce902c3ca20b9d5')
 options=('!lto')
 
 prepare() {
