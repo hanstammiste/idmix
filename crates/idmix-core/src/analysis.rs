@@ -463,6 +463,22 @@ impl Analyzer {
                 self.rows[row] = self.rows[row].max(power);
             }
         }
+        // At low frequencies several rows fall between two bins: fill those from the
+        // neighbouring bins instead of leaving black stripes. Reassigned points stay as they are.
+        if !reassign {
+            for (row, power) in self.rows.iter_mut().enumerate() {
+                let bin = (log_min + row as f64 / row_scale).exp() / bin_hz;
+                if *power > 0.0 || bin >= (fft_size / 2) as f64 {
+                    continue;
+                }
+                let at = |k: usize| {
+                    let x = self.spectrum[k];
+                    (x.re * x.re + x.im * x.im) * scale
+                };
+                let (low, part) = (bin as usize, bin.fract());
+                *power = at(low) * (1.0 - part) + at(low + 1) * part;
+            }
+        }
         for (out, &power) in out_db.iter_mut().zip(&self.rows) {
             *out = db(power);
         }
@@ -791,5 +807,16 @@ mod tests {
             1.0 / per_second
         );
         black_box(analyzer.levels());
+    }
+
+    #[test]
+    fn spectrogram_has_no_empty_rows_between_low_frequency_bins() {
+        let mut analyzer = Analyzer::new(48_000.0);
+        let mut impulse = vec![0.0f32; 8192];
+        impulse[4096] = 1.0;
+        analyzer.process(&impulse, &impulse);
+        let mut rows = vec![0.0f32; 1024];
+        analyzer.column(0, 8192, false, 20.0, 20_000.0, &mut rows);
+        assert!(rows.iter().all(|&db| db > FLOOR + 1.0));
     }
 }

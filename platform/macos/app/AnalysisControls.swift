@@ -37,9 +37,10 @@ struct AnalysisControlPanel: View {
                         ForEach(AnalysisSettings.Palette.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }
                     Picker("Scroll speed", selection: $settings.speed) {
-                        Text("Slow (8 columns/s)").tag(8)
-                        Text("Medium (16 columns/s)").tag(16)
-                        Text("Fast (30 columns/s)").tag(30)
+                        Text("Slow (30 columns/s)").tag(30)
+                        Text("Medium (60 columns/s)").tag(60)
+                        Text("Fast (120 columns/s)").tag(120)
+                        Text("Very fast (240 columns/s)").tag(240)
                     }
                     frequency("Lowest frequency", $settings.low, choices: [20, 50, 100, 200, 500, 1000, 2000])
                     frequency("Highest frequency", $settings.high, choices: [4000, 8000, 12000, 16000, 20000, 40000, 80000])

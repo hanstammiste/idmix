@@ -44,8 +44,8 @@ final class AnalysisVertexRing: @unchecked Sendable {
 }
 
 final class AnalysisPresentation: @unchecked Sendable {
-    static let width = 512
-    static let rows = 256
+    static let width = 2048
+    static let rows = 1024
     let graphics: AnalysisGraphics
     let summary = Mutex(AnalysisSnapshot())
     let scope: AnalysisVertexRing
@@ -166,10 +166,10 @@ final class AnalysisGraphics: @unchecked Sendable {
         float ramp(float value, float lo, float hi) { return clamp((value-lo)/(hi-lo), 0.0f, 1.0f); }
         fragment half4 spectrogram(Quad q [[stage_in]], texture2d<float, access::read> image [[texture(0)]],
                                    constant uint4 &state [[buffer(0)]], constant float4 &style [[buffer(1)]]) {
-            uint age = min(511u, uint((1-clamp(q.uv.x, 0.0f, 1.0f))*512));
+            uint age = min(2047u, uint((1-clamp(q.uv.x, 0.0f, 1.0f))*2048));
             if (age >= state.y) return half4(0.035, 0.035, 0.035, 1);
-            uint column = (state.x - 1 - age) & 511;
-            uint row = uint(clamp((1-q.uv.y)*255 + 0.5f, 0.0f, 255.0f));
+            uint column = (state.x - 1 - age) & 2047;
+            uint row = uint(clamp((1-q.uv.y)*1023 + 0.5f, 0.0f, 1023.0f));
             float db = image.read(uint2(row, column)).r;
             float v = pow(clamp(1+(db-style.x)/style.y, 0.0f, 1.0f), style.z);
             half3 ink = half3(v);

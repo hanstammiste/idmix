@@ -35,12 +35,12 @@ struct AnalysisSettings: Codable, Equatable, Sendable {
     var phaseIntegration = 0.5
     var channel = Channel.mid
     var reassign = false
-    var fftSize = 4096
+    var fftSize = 8192
     var reference = 0.0
     var range = 80.0
     var curve = 1.0
     var palette = Palette.heat
-    var speed = 30
+    var speed = 120
     var low = 20
     var high = 20_000
     var grid = true
