@@ -44,7 +44,7 @@ Open **Output meters** from the Console. **idlyser** shows a ⅓-octave spectrum
 
 For live analysis, select the iD2's **Pro Audio** profile in your sound settings so PipeWire exposes its numbered input ports. Choose **Loopback (in 11+12)** or **Mic 1+2**. Capture runs only while an analysis tab is visible and uses the interface's sample rate; idmix does not switch profiles, change rates, record audio or open an output. If Loopback follows Main Mix, **Undo monitor level** adds back monitor attenuation and Dim. It cannot recover muted audio. The toolbar distinguishes counted dropped samples from gaps whose size PipeWire could not report.
 
-**Analysis Settings** can load and save JSON presets compatible with the Mac app. Changes preview live; **Cancel** restores the settings from when the dialog opened. In `--demo`, the tools use a built-in signal and Load/Save use session memory only.
+**Analysis Settings** can load and save JSON presets compatible with the Mac app. In Vector Scope settings, drag a time slider or type a value in seconds. Changes preview live; **Cancel** restores the settings from when the dialog opened. In `--demo`, the tools use a built-in signal and Load/Save use session memory only.
 
 ## Screenshots
 

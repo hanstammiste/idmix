@@ -598,14 +598,7 @@ fn output_meters_button(ui: &Rc<Ui>) -> gtk::Button {
             .transient_for(&parent).destroy_with_parent(true).hide_on_close(true)
             .default_width(420).default_height(420).child(&content).build();
         detached.add_css_class("idmix");
-        let header = adw::HeaderBar::new();
-        let dock = gtk::Button::with_label("Close & Dock");
-        let weak = detached.downgrade();
-        dock.connect_clicked(move |_| {
-            if let Some(window) = weak.upgrade() { window.close(); }
-        });
-        header.pack_start(&dock);
-        content.append(&header);
+        content.append(&adw::HeaderBar::new());
         meters.append(&bars);
         meters.append(&gtk::Label::builder().label("dBFS").css_classes(["dim-label-s"]).margin_bottom(12).build());
         crate::analysis::attach(&detached, &content, &meters, &u);

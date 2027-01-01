@@ -227,8 +227,8 @@ impl SettingsPanel {
             .modal(true)
             .destroy_with_parent(true)
             .default_width(510)
-            .css_classes(["idmix"])
             .build();
+        window.add_css_class("idmix");
         let header = gtk::HeaderBar::builder().show_title_buttons(false).build();
         let cancel = gtk::Button::with_label("Cancel");
         let done = gtk::Button::with_label("Done");
@@ -283,7 +283,6 @@ impl SettingsPanel {
             let note = gtk::Label::builder()
                 .xalign(0.0)
                 .wrap(true)
-                .css_classes(["dim-label"])
                 .label("Demo: Load and Save use this session’s memory only, not files.")
                 .build();
             footer.append(&note);
@@ -357,8 +356,9 @@ impl SettingsPanel {
         done.connect_clicked({
             let (window, editor, committed) =
                 (window.downgrade(), editor.clone(), committed.clone());
-            move |_| {
+            move |done| {
                 if let Some(window) = window.upgrade() {
+                    done.grab_focus();
                     committed.set(true);
                     commit(editor.settings.get());
                     window.close();
@@ -373,8 +373,9 @@ impl SettingsPanel {
                 }
             }
         });
-        window.connect_close_request(move |_| {
+        window.connect_close_request(move |window| {
             if !committed.get() {
+                gtk::prelude::GtkWindowExt::set_focus(window, None::<&gtk::Widget>);
                 editor.set(current);
             }
             glib::Propagation::Proceed
@@ -440,13 +441,7 @@ impl Form {
         row
     }
 
-    fn number(
-        &mut self,
-        title: &str,
-        (low, high): Bounds,
-        digits: u32,
-        field: Field<f64>,
-    ) -> adw::SpinRow {
+    fn adjustment(&mut self, (low, high): Bounds, digits: u32, field: Field<f64>) -> gtk::Adjustment {
         let step = 10_f64.powi(-(digits as i32));
         let adjustment = gtk::Adjustment::new(
             *field(&mut self.editor.settings.get()),
@@ -456,18 +451,86 @@ impl Form {
             step * 10.0,
             0.0,
         );
+        let editor = self.editor.clone();
+        adjustment.connect_value_changed(move |adjustment| editor.update(field, adjustment.value()));
+        self.refresh.push(Box::new({
+            let adjustment = adjustment.clone();
+            move |mut s| adjustment.set_value(*field(&mut s))
+        }));
+        adjustment
+    }
+
+    fn number(&mut self, title: &str, bounds: Bounds, digits: u32, field: Field<f64>) {
         let row = adw::SpinRow::builder()
             .title(title)
             .digits(digits)
-            .adjustment(&adjustment)
+            .adjustment(&self.adjustment(bounds, digits, field))
             .build();
-        let editor = self.editor.clone();
-        row.connect_value_notify(move |row| editor.update(field, row.value()));
         self.group.add(&row);
-        self.refresh.push(Box::new({
-            let row = row.clone();
-            move |mut s| row.set_value(*field(&mut s))
-        }));
+    }
+
+    fn time(&mut self, title: &str, bounds: Bounds, digits: u32, field: Field<f64>) -> adw::ActionRow {
+        let adjustment = self.adjustment(bounds, digits, field);
+        let scale = gtk::Scale::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .adjustment(&adjustment)
+            .draw_value(false)
+            .round_digits(digits as i32)
+            .width_request(112)
+            .build();
+        scale.update_property(&[gtk::accessible::Property::Label(title)]);
+
+        let digits = digits as usize;
+        let format = move |value: f64| format!("{value:.digits$}");
+        let entry = gtk::Entry::builder()
+            .width_chars(5)
+            .max_width_chars(5)
+            .xalign(1.0)
+            .input_purpose(gtk::InputPurpose::Number)
+            .valign(gtk::Align::Center)
+            .text(format(adjustment.value()))
+            .build();
+        entry.update_property(&[
+            gtk::accessible::Property::Label(title),
+            gtk::accessible::Property::Description("Seconds"),
+        ]);
+        adjustment.connect_value_changed({
+            let entry = entry.downgrade();
+            move |adjustment| {
+                if let Some(entry) = entry.upgrade() {
+                    entry.set_text(&format(adjustment.value()));
+                }
+            }
+        });
+        let apply = move |entry: &gtk::Entry| {
+            let text = entry.text();
+            if text == format(adjustment.value()) {
+                return;
+            }
+            if let Ok(value) = text.trim().replace(',', ".").parse::<f64>()
+                && value.is_finite()
+            {
+                adjustment.set_value(value);
+            }
+            entry.set_text(&format(adjustment.value()));
+        };
+        entry.connect_activate(apply.clone());
+        let focus = gtk::EventControllerFocus::new();
+        focus.connect_leave({
+            let entry = entry.downgrade();
+            move |_| {
+                if let Some(entry) = entry.upgrade() {
+                    apply(&entry);
+                }
+            }
+        });
+        entry.add_controller(focus);
+
+        let row = adw::ActionRow::builder().title(title).build();
+        row.add_suffix(&entry);
+        row.add_suffix(&gtk::Label::new(Some("s")));
+        row.add_suffix(&scale);
+        self.group.add(&row);
         row
     }
 
@@ -514,19 +577,18 @@ fn controls(tab: Tab, editor: Rc<Editor>) -> (gtk::Box, Refresh) {
     };
     match tab {
         Tab::Vector => {
-            form.number("Release time (s)", RELEASE, 1, |s| &mut s.release);
+            form.time("Release time", RELEASE, 1, |s| &mut s.release);
             form.toggle("Decode M/S", |s| &mut s.decode_ms);
             form.toggle("X/Y mode", |s| &mut s.xy_mode);
             let agc = form.toggle("Enable auto gain", |s| &mut s.auto_gain);
-            let rise = form.number("AGC rise time (s)", AGC_RISE, 1, |s| &mut s.agc_rise);
+            let rise = form.time("AGC rise time", AGC_RISE, 1, |s| &mut s.agc_rise);
             agc.bind_property("active", &rise, "sensitive")
                 .sync_create()
                 .build();
             let phase = form.toggle("Show phase meter", |s| &mut s.phase_meter);
-            let integration =
-                form.number("Phase integration time (s)", PHASE_INTEGRATION, 2, |s| {
-                    &mut s.phase_integration
-                });
+            let integration = form.time("Phase integration time", PHASE_INTEGRATION, 2, |s| {
+                &mut s.phase_integration
+            });
             phase
                 .bind_property("active", &integration, "sensitive")
                 .sync_create()
@@ -568,7 +630,7 @@ fn controls(tab: Tab, editor: Rc<Editor>) -> (gtk::Box, Refresh) {
         Tab::Meters | Tab::Idlyser => {
             body.append(&gtk::Label::builder().wrap(true).xalign(0.0)
                 .label("Peak shows sample peaks. RMS uses AES17 calibration: a full-scale sine reads 0 dBFS.")
-                .css_classes(["dim-label"]).build());
+                .build());
         }
     }
     (body, form.refresh)
