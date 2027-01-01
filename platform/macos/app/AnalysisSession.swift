@@ -45,6 +45,7 @@ struct AnalysisSettings: Codable, Equatable, Sendable {
     var high = 20_000
     var grid = true
     var noteCursor = true
+    var undoMonitor = true
 
     func frequencies(at sampleRate: Double) -> ClosedRange<Double> {
         let upper = min(sampleRate / 2, Double(high))
@@ -66,6 +67,8 @@ struct AnalysisConfiguration: Equatable, Sendable {
     var demo: Bool
     var tab: AnalysisTab
     var settings: AnalysisSettings
+    /// Linear gain applied to the input, to take the monitor level back out of Loopback.
+    var gain: Float = 1
     var decodeMS: Bool { tab == .vector && settings.decodeMS }
     var phaseTime: Float { tab == .vector ? Float(settings.phaseIntegration) : 0.5 }
 }
@@ -272,6 +275,7 @@ private final class AnalysisMeasurement {
     private let fft = UnsafeMutablePointer<Float>.allocate(capacity: AnalysisPresentation.rows)
     private let maximum = UnsafeMutablePointer<Float>.allocate(capacity: AnalysisPresentation.rows)
     private let decoded = StereoScratch(capacity: 4096)
+    private let scaled = StereoScratch(capacity: 4096)
 
     init(rate: Double, configuration: AnalysisConfiguration, output: AnalysisPresentation) {
         self.rate = rate
@@ -318,7 +322,8 @@ private final class AnalysisMeasurement {
 
     private func clipping(_ value: Float, _ run: inout Int, _ total: inout UInt64) {
         // The iD2 presents signed 24-bit PCM; the most positive code is 1 − 2⁻²³.
-        if value >= 1 - 1.0 / 8_388_608 || value <= -1 {
+        let full: Float = configuration.gain == 1 ? 1 - 1.0 / 8_388_608 : 0.999
+        if value >= full || value <= -full {
             if run < 3 {
                 run += 1
                 if run == 3 { total &+= 1 }
@@ -328,6 +333,22 @@ private final class AnalysisMeasurement {
 
     func process(_ left: UnsafePointer<Float>, _ right: UnsafePointer<Float>, gaps: UnsafePointer<UInt8>,
                  frames: Int, summary: inout AnalysisSnapshot) {
+        let gain = configuration.gain
+        guard gain != 1 else { return measure(left, right, gaps: gaps, frames: frames, summary: &summary) }
+        var start = 0
+        while start < frames {
+            let count = min(scaled.capacity, frames - start)
+            for i in 0..<count {
+                scaled.left[i] = left[start + i] * gain
+                scaled.right[i] = right[start + i] * gain
+            }
+            measure(scaled.left, scaled.right, gaps: gaps + start, frames: count, summary: &summary)
+            start += count
+        }
+    }
+
+    private func measure(_ left: UnsafePointer<Float>, _ right: UnsafePointer<Float>, gaps: UnsafePointer<UInt8>,
+                         frames: Int, summary: inout AnalysisSnapshot) {
         guard frames > 0 else { return }
         for i in 0..<frames {
             if gaps[i] != 0 { leftRun = 0; rightRun = 0 }

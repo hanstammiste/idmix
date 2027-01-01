@@ -13,8 +13,21 @@ struct DetachedMeters: View {
 
     private var tab: AnalysisTab { model.demo ? demoTab : savedTab }
     private var configuration: AnalysisConfiguration {
-        .init(visible: visible, demo: model.demo, tab: tab, settings: settings)
+        .init(visible: visible, demo: model.demo, tab: tab, settings: settings,
+              gain: undoesMonitor ? Float(pow(10, -monitorAttenuation / 20)) : 1)
     }
+
+    /// Loopback on Main Mix is taken after the monitor level and dim.
+    private var followsMonitor: Bool {
+        !model.demo && settings.source == .loopback && model.integer("Route(6)", default: -1) == 39
+    }
+    private var monitorAttenuation: Double {
+        model.number("MonitorVolume") + (model.flag("Dim") ? model.number("DimAmount") : 0)
+    }
+    private var monitorSilent: Bool {
+        model.flag("MonitorMute") || model.flag("GlobalMuteActive") || model.number("MonitorVolume") <= -90
+    }
+    private var undoesMonitor: Bool { followsMonitor && settings.undoMonitor && !monitorSilent }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -95,6 +108,18 @@ struct DetachedMeters: View {
                       systemImage: "info.circle")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+            if followsMonitor {
+                if monitorSilent {
+                    Label("The monitor is muted or fully down, so Loopback is silent.", systemImage: "speaker.slash")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                } else {
+                    Toggle("Undo monitor level (\(-monitorAttenuation, format: .number.sign(strategy: .always()).precision(.fractionLength(0))) dB)",
+                           isOn: $settings.undoMonitor)
+                        .font(.caption)
+                        .help("Loopback on Main Mix follows the monitor level and dim. This adds it back, so the readings show the mix itself.")
+                }
             }
             Group {
                 switch session.status {
