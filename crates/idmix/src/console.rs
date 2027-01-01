@@ -568,6 +568,7 @@ fn output_meters_button(ui: &Rc<Ui>) -> gtk::Button {
         }
         let Some(parent) = button.root().and_downcast::<gtk::Window>() else { return };
         let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build();
+        let meters = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let bars = gtk::Box::builder().spacing(24).homogeneous(true)
             .margin_start(24).margin_end(24).margin_top(12).margin_bottom(24).vexpand(true).build();
         for (pair, title) in ["Main", "ALT", "Phones"].iter().enumerate() {
@@ -605,8 +606,9 @@ fn output_meters_button(ui: &Rc<Ui>) -> gtk::Button {
         });
         header.pack_start(&dock);
         content.append(&header);
-        content.append(&bars);
-        content.append(&gtk::Label::builder().label("dBFS").css_classes(["dim-label-s"]).margin_bottom(12).build());
+        meters.append(&bars);
+        meters.append(&gtk::Label::builder().label("dBFS").css_classes(["dim-label-s"]).margin_bottom(12).build());
+        crate::analysis::attach(&detached, &content, &meters, &u);
         detached.present();
         *window.borrow_mut() = Some(detached);
     });

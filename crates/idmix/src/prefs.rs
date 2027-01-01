@@ -39,7 +39,7 @@ pub fn set_demo(demo: bool) {
     }
 }
 
-fn get(key: &str) -> Option<String> {
+pub(crate) fn get(key: &str) -> Option<String> {
     if DEMO.get() {
         return DEMO_PREFS.with_borrow(|prefs| prefs.get(key).cloned());
     }
@@ -47,7 +47,7 @@ fn get(key: &str) -> Option<String> {
     text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')).map(|v| v.trim().to_owned())
 }
 
-fn set(key: &str, value: &str) {
+pub(crate) fn set(key: &str, value: &str) {
     let _ = save(key, value);
 }
 

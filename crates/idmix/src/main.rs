@@ -1,5 +1,6 @@
 //! idmix: control panel for Audient iD MK3 interfaces.
 
+mod analysis;
 mod dynamics;
 mod eq;
 mod hpf;
