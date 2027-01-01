@@ -25,6 +25,7 @@ mod updates;
 mod widgets;
 
 use std::cell::{Cell, RefCell};
+use std::os::unix::process::CommandExt;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -37,8 +38,7 @@ use widgets::slider;
 
 const APP_ID: &str = "io.github.idmix";
 
-fn build(app: &adw::Application) {
-    let demo = std::env::args().any(|a| a == "--demo");
+fn build(app: &adw::Application, demo: bool, writes_forced: bool) -> adw::ApplicationWindow {
     prefs::set_demo(demo);
     prefs::apply_fader_jump(prefs::fader_jump());
     let stack = adw::ViewStack::new();
@@ -114,7 +114,9 @@ fn build(app: &adw::Application) {
         input_levels: RefCell::new([f64::NEG_INFINITY; controls::METER_INPUTS.1 as usize]),
         demo: Cell::new(false),
         save_session: Cell::new(true),
-        banner: adw::Banner::new("Read-only: changes are not sent to the device (set IDMIX_ENABLE_WRITES=1 to allow)"),
+        banner: adw::Banner::new("Read-only · To edit the iD2, turn on Allow changes in Settings."),
+        write_access: settings::write_access(demo, writes_forced),
+        hardware_settings: RefCell::default(),
         serial: adw::ActionRow::builder().use_markup(false).title("Serial number").subtitle("Hidden").build(),
         serial_reveal: gtk::ToggleButton::builder().child(&chrome::navigation_icon("serial"))
             .tooltip_text("Show serial number").valign(gtk::Align::Center).build(),
@@ -132,17 +134,31 @@ fn build(app: &adw::Application) {
     stack.add_titled_with_icon(&console::console_page(&ui), Some("console"), "Console", "audio-speakers-symbolic");
     stack.add_titled_with_icon(&signalmap::page(&ui, &stack), Some("map"), "Signal map", "network-workgroup-symbolic");
     stack.add_titled_with_icon(widgets::widen(&settings::settings_page(&ui), 1000), Some("settings"), "Settings", "preferences-system-symbolic");
-    let serial_reveal = ui.serial_reveal.clone();
+    let weak = Rc::downgrade(&ui);
     stack.connect_visible_child_name_notify(move |stack| {
-        if stack.visible_child_name().as_deref() != Some("settings") {
-            serial_reveal.set_active(false);
+        let Some(ui) = weak.upgrade() else { return };
+        let settings = stack.visible_child_name().as_deref() == Some("settings");
+        if !settings {
+            ui.serial_reveal.set_active(false);
+        }
+        if ui.shown_at.get().is_none() && ui.root.visible_child_name().as_deref() != Some("sync") {
+            ui.root.set_visible_child_name(if settings { "main" } else { "status" });
         }
     });
 
     let header = chrome::header(&ui, &stack, &switcher);
     let view = adw::ToolbarView::new();
     view.add_top_bar(&header);
-    ui.banner.set_revealed(!session::writes_enabled());
+    ui.banner.set_revealed(!demo && !session::writes_enabled());
+    ui.banner.set_button_label(Some("Settings"));
+    let pages = stack.clone();
+    let content = root.clone();
+    ui.banner.connect_button_clicked(move |_| {
+        if content.visible_child_name().as_deref() != Some("sync") {
+            pages.set_visible_child_name("settings");
+            content.set_visible_child_name("main");
+        }
+    });
     view.add_top_bar(&ui.banner);
     // Without an iD2, offer the simulated one.
     let demo = gtk::Button::builder().label("Try the demo").halign(gtk::Align::Center).css_classes(["pill", "suggested-action"]).build();
@@ -184,14 +200,50 @@ fn build(app: &adw::Application) {
             ui.apply(e);
         }
     });
+    window
 }
 
 
+fn welcome(app: &adw::Application, reopen: Rc<Cell<bool>>) {
+    let window = adw::ApplicationWindow::builder().application(app).title("idmix")
+        .default_width(500).default_height(300)
+        .content(&adw::StatusPage::builder().title("idmix").icon_name("audio-card-symbolic").build())
+        .build();
+    window.present();
+    let app = app.clone();
+    glib::spawn_future_local(async move {
+        let dialog = settings::write_confirmation(true);
+        let allow = dialog.choose_future(Some(&window)).await == "allow";
+        let error = if !prefs::set_allow_changes(allow) {
+            Some("Could not save your choice. idmix remains read-only.")
+        } else if allow {
+            reopen.set(true);
+            app.quit();
+            return;
+        } else {
+            None
+        };
+        let main = build(&app, false, false);
+        window.close();
+        if let Some(text) = error {
+            settings::write_error(&main, text);
+        }
+    });
+}
+
 fn main() -> glib::ExitCode {
+    let demo = std::env::args_os().any(|a| a == "--demo");
+    let writes_forced = !demo && session::writes_enabled();
+    let write_pref = if demo || writes_forced { None } else { prefs::allow_changes() };
+    if write_pref == Some(true) {
+        // SAFETY: this is before GTK or any other library that starts threads is initialized.
+        unsafe { std::env::set_var("IDMIX_ENABLE_WRITES", "1") };
+    }
+    let first_launch = !demo && !writes_forced && write_pref.is_none();
     #[cfg(target_os = "linux")]
     font::register_font();
     // The simulated device runs as its own copy, next to the real app or another demo.
-    let flags = if std::env::args().any(|a| a == "--demo") { gtk::gio::ApplicationFlags::NON_UNIQUE } else { gtk::gio::ApplicationFlags::default() };
+    let flags = if demo { gtk::gio::ApplicationFlags::NON_UNIQUE } else { gtk::gio::ApplicationFlags::default() };
     let app = adw::Application::builder().application_id(APP_ID).flags(flags).build();
     let quit = gtk::gio::SimpleAction::new("quit", None);
     let weak = app.downgrade();
@@ -201,15 +253,30 @@ fn main() -> glib::ExitCode {
         }
     });
     app.add_action(&quit);
-    app.connect_activate(|app| {
+    let reopen = Rc::new(Cell::new(false));
+    let after_welcome = reopen.clone();
+    app.connect_activate(move |app| {
         if let Some(window) = app.active_window() {
             window.present();
+        } else if first_launch {
+            welcome(app, after_welcome.clone());
         } else {
-            build(app);
+            build(app, demo, writes_forced);
         }
     });
-    // `--demo` is ours (read in `build`); GApplication would reject it as unknown.
+    // `--demo` is ours; GApplication would reject it as unknown.
     let args: Vec<String> = std::env::args().filter(|a| a != "--demo").collect();
-    app.run_with_args(&args)
+    let exit = app.run_with_args(&args);
+    if reopen.get() {
+        // After releasing the GApplication name, replace the process. The new main sets the
+        // environment before GTK creates threads, and no read-only device session ever starts.
+        let error = match std::env::current_exe() {
+            Ok(path) => std::process::Command::new(path).args(std::env::args_os().skip(1)).exec(),
+            Err(error) => error,
+        };
+        eprintln!("idmix: could not reopen automatically: {error}. Reopen to allow changes.");
+        return glib::ExitCode::FAILURE;
+    }
+    exit
 }
 

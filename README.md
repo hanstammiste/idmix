@@ -6,7 +6,23 @@ The iD2 MK3 is class compliant: audio already works through your system driver. 
 
 **Goals.** The macOS app is built for performance and optimisation. The Linux app shares much of that aim, but puts working functionality first.
 
-## Install
+## Download
+
+Get the latest release from [GitHub Releases](https://github.com/hanstammiste/idmix/releases/latest).
+
+- **macOS:** Requires macOS 26 or later on Apple Silicon. Unzip the download and move `idmix-native.app` to Applications. The app is not signed with an Apple Developer ID. On first launch, try to open it, then go to **System Settings → Privacy & Security → Open Anyway**.
+- **Linux:** Requires x86_64, GTK 4.12 or later, libadwaita 1.6 or later, and a recent glibc. Extract the tarball and run `sh install.sh` inside it. Install the included udev rule so idmix can access the interface:
+
+  ```sh
+  sudo install -m644 70-idmix.rules /etc/udev/rules.d/
+  sudo udevadm control --reload-rules
+  ```
+
+  Unplug and reconnect the interface when it is safe to interrupt audio.
+
+Choose **Check for Updates…** from the app menu to check for a newer release (Linux uses `curl`). This is the only time idmix goes online.
+
+## Build from source
 
 Run these commands from the repository root.
 
@@ -21,8 +37,6 @@ sh platform/macos/install.sh
 
 Open `idmix-native.app` from your home folder's `Applications` folder. The installer only replaces its own native bundle.
 
-To update, choose **idmix → Check for Updates…**, then `git pull` and run the installer again. That menu item is the only time the app goes online.
-
 ### Linux (GTK)
 
 Install stable Rust, `pkg-config`, and the GTK 4 (4.12+), libadwaita (1.6+) and Fontconfig development packages for your distribution. Sample-rate and clock-source changes use PipeWire (`pw-metadata`) and ALSA (`amixer`), respectively.
@@ -34,13 +48,13 @@ sudo udevadm trigger --action=change --subsystem-match=usb --attr-match=idVendor
 sh platform/linux/install.sh
 ```
 
-To update, choose **Check for Updates…** in the app menu (it uses `curl`), then `git pull` and run the installer again.
-
 The udev rule allows access to the iD2. The installer adds an app-menu entry and installs `~/.local/bin/idmix`.
 
-### Enable changes or try the demo
+To update a source install, run `git pull` and rerun the installer.
 
-Both apps start **read-only** by default. To enable changes from the installed app on macOS, rerun `sh platform/macos/install.sh --writes`; on Linux, rerun `sh platform/linux/install.sh --writes` and launch from the app menu. Quit the running app before reinstalling. The Linux command-line binary is still read-only unless launched with `IDMIX_ENABLE_WRITES=1`.
+## Enable changes or try the demo
+
+Both apps start **read-only** by default. On first launch, you can choose **Allow changes** or **Keep read-only**. Allowing changes lets idmix change loudness, switch 48V phantom power, and reroute audio. You can change your choice later under **Settings → Allow changes**; reopen idmix to apply a Settings change. Launching with `IDMIX_ENABLE_WRITES=1` (including through an installer run with `--writes`) forces changes on and locks the switch.
 
 Without the interface connected, choose **Try Demo** in the app. On Linux you can also run `~/.local/bin/idmix --demo`. The demo simulates the device and meters without touching hardware, system audio or your saved settings.
 

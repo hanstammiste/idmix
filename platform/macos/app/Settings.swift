@@ -30,6 +30,19 @@ enum ConnectionPreference: String, CaseIterable {
     }
 }
 
+enum WriteAccess {
+    @MainActor static func confirm(firstLaunch: Bool) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Allow changes to the iD2?"
+        alert.informativeText = (firstLaunch ? "idmix is read-only until you allow changes. " : "") +
+            "Allowing changes lets idmix change loudness, switch 48V phantom power, and reroute audio."
+        alert.addButton(withTitle: firstLaunch ? "Keep read-only" : "Cancel")
+        alert.addButton(withTitle: "Allow changes")
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+}
+
 struct SettingsPage: View {
     @ObservedObject var model: IDMixModel
     @LocalState private var revealSerial = false
@@ -50,6 +63,26 @@ struct SettingsPage: View {
         ScrollView {
           HStack(alignment: .top, spacing: 18) {
             VStack(spacing: 18) {
+            if !model.demo {
+                card("Device Access") {
+                    deviceRow("Allow changes") {
+                        Toggle("Allow changes", isOn: Binding { model.allowChanges } set: { allow in
+                            if !allow || WriteAccess.confirm(firstLaunch: false) {
+                                model.setAllowChanges(allow)
+                            }
+                        })
+                        .disabled(model.writesForced)
+                    }
+                    Text(model.writesForced
+                         ? "Forced on by IDMIX_ENABLE_WRITES=1."
+                         : "Changes to this switch take effect after reopening idmix.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    if model.allowChanges != model.writes && !model.writesForced {
+                        Button("Quit idmix") { NSApp.terminate(nil) }
+                    }
+                }
+            }
             card("Appearance") {
                 LabeledContent("Mode") {
                     Picker("Mode", selection: Binding { appearance } set: { appearance = $0; Appearance.apply($0) }) {

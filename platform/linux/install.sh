@@ -1,10 +1,9 @@
 #!/bin/sh
 # Builds idmix and installs it for the current user: ~/.local/bin, the app menu entry and icon.
-# Pass --writes to launch it with changes sent to the device (otherwise it starts read-only).
+# Pass --writes to force the app menu launch to allow changes.
 set -e
 cd "$(dirname "$0")/../.."
-# What "Check for Updates" compares with GitHub.
-IDMIX_COMMIT=$(git rev-parse HEAD 2>/dev/null || true) cargo build --release
+cargo build --release --locked
 install -Dm755 target/release/idmix "$HOME/.local/bin/idmix"
 install -Dm644 data/io.github.idmix.svg "$HOME/.local/share/icons/hicolor/scalable/apps/io.github.idmix.svg"
 app="$HOME/.local/share/applications/io.github.idmix.desktop"

@@ -46,13 +46,17 @@ fn get(key: &str) -> Option<String> {
     text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')).map(|v| v.trim().to_owned())
 }
 
-/// Sets one `key=value` line, keeping the others.
 fn set(key: &str, value: &str) {
+    let _ = save(key, value);
+}
+
+/// Sets one `key=value` line, keeping the others.
+fn save(key: &str, value: &str) -> bool {
     if DEMO.get() {
         DEMO_PREFS.with_borrow_mut(|prefs| prefs.insert(key.to_owned(), value.to_owned()));
-        return;
+        return true;
     }
-    let Some(dir) = config_dir() else { return };
+    let Some(dir) = config_dir() else { return false };
     let path = dir.join("prefs");
     let old = fs::read_to_string(&path).unwrap_or_default();
     let mut text: String = old
@@ -63,7 +67,22 @@ fn set(key: &str, value: &str) {
     text += &format!("{key}={value}\n");
     if let Err(e) = fs::create_dir_all(&dir).and_then(|()| fs::write(&path, text)) {
         eprintln!("idmix: saving preferences failed: {e}");
+        return false;
     }
+    true
+}
+
+pub(crate) fn allow_changes() -> Option<bool> {
+    if DEMO.get() { return None }
+    match get("allow_changes").as_deref() {
+        Some("true") => Some(true),
+        Some("false") => Some(false),
+        _ => None,
+    }
+}
+
+pub(crate) fn set_allow_changes(allow: bool) -> bool {
+    !DEMO.get() && save("allow_changes", if allow { "true" } else { "false" })
 }
 
 pub fn sync() -> SyncPref {

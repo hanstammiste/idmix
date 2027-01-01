@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -59,9 +60,83 @@ fn meter_settings(ui: &Rc<Ui>, p: &adw::PreferencesPage) {
     g.add(&colours);
 }
 
+pub(crate) fn write_confirmation(first_launch: bool) -> adw::AlertDialog {
+    let warning = "Allowing changes lets idmix change loudness, switch 48V phantom power, and reroute audio.";
+    let body = if first_launch {
+        format!("idmix is read-only until you allow changes. {warning}")
+    } else {
+        warning.to_owned()
+    };
+    let dialog = adw::AlertDialog::new(Some("Allow changes to the iD2?"), Some(&body));
+    dialog.add_response("no", if first_launch { "Keep read-only" } else { "Cancel" });
+    dialog.add_response("allow", "Allow changes");
+    dialog.set_default_response(Some("no"));
+    dialog.set_close_response("no");
+    dialog
+}
+
+pub(crate) fn write_error(parent: &impl IsA<gtk::Widget>, text: &str) {
+    let dialog = adw::AlertDialog::new(Some("Device access"), Some(text));
+    dialog.add_response("ok", "OK");
+    dialog.set_default_response(Some("ok"));
+    dialog.present(Some(parent));
+}
+
+pub(crate) fn write_access(demo: bool, forced: bool) -> adw::SwitchRow {
+    let active = idmix_core::session::writes_enabled();
+    let row = adw::SwitchRow::builder()
+        .title("Allow changes")
+        .subtitle(if forced { "Forced on by IDMIX_ENABLE_WRITES=1." }
+                  else { "Changes to this switch take effect after reopening idmix." })
+        .active(active)
+        .sensitive(!forced)
+        .visible(!demo)
+        .build();
+    if demo || forced { return row }
+    let quit = gtk::Button::builder().label("Quit idmix").action_name("app.quit")
+        .visible(false).valign(gtk::Align::Center).build();
+    row.add_suffix(&quit);
+    let saved = Rc::new(Cell::new(active));
+    let stored = saved.clone();
+    let store = move |row: &adw::SwitchRow, allow: bool| {
+        if prefs::set_allow_changes(allow) {
+            stored.set(allow);
+            row.set_active(allow);
+            quit.set_visible(allow != active);
+        } else {
+            row.set_active(stored.get());
+            write_error(row, "Could not save your choice. No setting was changed.");
+        }
+    };
+    row.connect_active_notify(move |row| {
+        if row.is_active() == saved.get() { return }
+        if !row.is_active() {
+            store(row, false);
+            return;
+        }
+        // Leave it off until the user confirms; the unchanged value is not saved again.
+        row.set_active(false);
+        let dialog = write_confirmation(false);
+        let store = store.clone();
+        let weak = row.downgrade();
+        dialog.connect_response(Some("allow"), move |_, _| {
+            if let Some(row) = weak.upgrade() {
+                store(&row, true);
+            }
+        });
+        dialog.present(Some(row));
+    });
+    row
+}
+
 pub(crate) fn settings_page(ui: &Rc<Ui>) -> adw::PreferencesPage {
     let p = adw::PreferencesPage::new();
-    let g = group(&p, "Settings");
+    let access = group(&p, "Device access");
+    access.add(&ui.write_access);
+    ui.write_access.bind_property("visible", &access, "visible").sync_create().build();
+    let g = group(&p, "Device");
+    ui.hardware_settings.borrow_mut().push(g.clone());
+    g.set_sensitive(false);
     g.add(&ui.serial);
     ui.serial.add_suffix(&ui.serial_reveal);
     let u = ui.clone();
@@ -86,6 +161,8 @@ pub(crate) fn settings_page(ui: &Rc<Ui>) -> adw::PreferencesPage {
     info(ui, &g, "Optical clock", Ctl::DigitalLock, |v| if v.as_bool() { "Locked" } else { "No signal" }.to_owned());
     info(ui, &g, "Muted (volume knob press)", Ctl::GlobalMuteActive, |v| if v.as_bool() { "Yes" } else { "No" }.to_owned());
     let g = group(&p, "Hardware");
+    ui.hardware_settings.borrow_mut().push(g.clone());
+    g.set_sensitive(false);
     combo(ui, &g, "Optical input", Ctl::OpticalInMode, controls::OPTICAL_MODES);
     combo(ui, &g, "Front panel meters", Ctl::FrontMeterSource, controls::FRONT_METER_SOURCES);
     combo(ui, &g, "FN button", Ctl::FnAssign, controls::FN_ASSIGNMENTS);

@@ -9,7 +9,7 @@ idmix controls the Audient iD2 MK3. SwiftUI is the primary macOS app; GTK4/libad
 ## Hard rules
 
 1. **Never send request 5** (save/load boot state, reset, erase, reboot) or do anything DFU/firmware. Device reads are fine.
-2. **Write only through idmix or `examples/probe`.** The app is read-only unless `IDMIX_ENABLE_WRITES=1`. Demo mode must never reach hardware, system audio or the user's saved files.
+2. **Write only through idmix or `examples/probe`.** idmix starts read-only unless the user opts in via **Allow changes** or the launcher sets `IDMIX_ENABLE_WRITES=1`. Demo mode must never reach hardware, system audio or the user's saved files.
 3. **No Audient material in the repo** (code, binaries, icons, images or copied text). Keep reverse-engineering material private; do not imply Audient affiliation.
 4. **No personal data** in files or commit messages, including device serials, firmware versions, emails, local paths and desk details. Use the repository's configured Git author identity and GitHub usernames for attribution.
 5. **Only iD2 MK3 is tested.** Clearly label other models as untested wherever mentioned.

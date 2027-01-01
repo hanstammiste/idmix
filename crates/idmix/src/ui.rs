@@ -92,6 +92,8 @@ pub(crate) struct Ui {
     pub(crate) demo: Cell<bool>,
     pub(crate) save_session: Cell<bool>,
     pub(crate) banner: adw::Banner,
+    pub(crate) write_access: adw::SwitchRow,
+    pub(crate) hardware_settings: RefCell<Vec<adw::PreferencesGroup>>,
     pub(crate) mixer: Rc<mixer::Mixer>,
     pub(crate) console: RefCell<Option<signalmap::Console>>,
     pub(crate) eq: Rc<eq::Eq>,
@@ -192,7 +194,9 @@ impl Ui {
                     c.set_visible(false);
                 }
                 if demo {
+                    self.write_access.set_visible(false);
                     self.banner.set_title("Demo: a simulated iD2. Nothing is sent to any hardware.");
+                    self.banner.set_button_label(None);
                     self.banner.set_revealed(true);
                 }
                 self.serial_reveal.set_active(false);
@@ -214,6 +218,8 @@ impl Ui {
                 self.show_controls();
             }
             Event::Disconnected(why) => {
+                self.shown_at.set(None);
+                for group in self.hardware_settings.borrow().iter() { group.set_sensitive(false); }
                 self.level_history.clear();
                 if let Some(c) = self.status.child() {
                     c.set_visible(true);
@@ -370,6 +376,7 @@ impl Ui {
     }
 
     fn show_controls(&self) {
+        for group in self.hardware_settings.borrow().iter() { group.set_sensitive(true); }
         self.root.set_visible_child_name("main");
         self.switcher.set_visible(true);
         self.shown_at.set(Some(std::time::Instant::now()));

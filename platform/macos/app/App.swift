@@ -89,7 +89,12 @@ private struct Desk: View {
             Color.clear.frame(height: 26).contentShape(.rect).gesture(WindowDragGesture())
             if !model.ready || page != .console { TitleRow(title: page.rawValue, navigation: navigation, tools: tools) }
             if !model.writes && !model.demo {
-                Label("Read-only · Enable device writes when installing idmix to make changes.", systemImage: "lock")
+                Button {
+                    page = .settings
+                } label: {
+                    Label("Read-only · To edit the iD2, turn on Allow changes in Settings.", systemImage: "lock")
+                }
+                    .buttonStyle(.plain)
                     .font(.callout)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 22)
@@ -97,14 +102,16 @@ private struct Desk: View {
                     .background(.regularMaterial)
             }
             Group {
-                if model.ready {
-                    switch page {
-                    case .console: Console(model: model, target: consoleTarget, navigation: navigation, tools: tools)
-                    case .signal: SignalMap(model: model) { target in
-                        consoleTarget = target
-                        page = .console
-                    }
-                    case .settings: SettingsPage(model: model)
+                if page == .settings {
+                    SettingsPage(model: model)
+                } else if model.ready {
+                    if page == .console {
+                        Console(model: model, target: consoleTarget, navigation: navigation, tools: tools)
+                    } else {
+                        SignalMap(model: model) { target in
+                            consoleTarget = target
+                            page = .console
+                        }
                     }
                 } else {
                     ContentUnavailableView {
@@ -147,7 +154,13 @@ private struct Desk: View {
         .sheet(item: $model.syncRequest) { SyncSheet(model: model, request: $0) }
         .sheet(item: $model.presetDialog) { PresetSheet(model: model, dialog: $0) }
         .alert(item: $model.notice) { notice in
-            Alert(title: Text(notice.title), message: Text(notice.message))
+            if let url = notice.releasesURL {
+                Alert(title: Text(notice.title), message: Text(notice.message),
+                      primaryButton: .default(Text("Open Releases")) { NSWorkspace.shared.open(url) },
+                      secondaryButton: .cancel())
+            } else {
+                Alert(title: Text(notice.title), message: Text(notice.message))
+            }
         }
         .alert("Replace mixer preset?", isPresented: Binding(
             get: { model.presetOverwrite != nil },

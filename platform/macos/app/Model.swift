@@ -161,6 +161,7 @@ struct ModelNotice: Identifiable {
     let id = UUID()
     let title: String
     let message: String
+    var releasesURL: URL?
 }
 
 struct SyncRequest: Identifiable {
@@ -175,7 +176,10 @@ struct SyncRequest: Identifiable {
 
     @Published private(set) var ready = false
     @Published private(set) var demo = ProcessInfo.processInfo.arguments.contains("--demo")
-    @Published private(set) var writes = ProcessInfo.processInfo.environment["IDMIX_ENABLE_WRITES"] == "1"
+    let writesForced = ProcessInfo.processInfo.environment["IDMIX_ENABLE_WRITES"] == "1"
+    @Published private(set) var writes = false
+    @Published private(set) var allowChanges = false
+    private static let allowChangesKey = "allowChanges"
     @Published private(set) var firmware = ""
     private(set) var serial = ""
     @Published private(set) var status = "Looking for an iD2 MK3…"
@@ -221,8 +225,33 @@ struct SyncRequest: Identifiable {
         defaults.set(preference.rawValue, forKey: "connectionPreference")
     }
 
+    func setAllowChanges(_ allow: Bool) {
+        guard !demo && !writesForced else { return }
+        allowChanges = allow
+        defaults.set(allow, forKey: Self.allowChangesKey)
+    }
+
     func start() {
         guard !started else { return }
+        if !demo {
+            if writesForced {
+                allowChanges = true
+                writes = true
+            } else {
+                if let saved = defaults.object(forKey: Self.allowChangesKey) as? Bool {
+                    allowChanges = saved
+                } else {
+                    setAllowChanges(WriteAccess.confirm(firstLaunch: true))
+                }
+                if allowChanges {
+                    guard setenv("IDMIX_ENABLE_WRITES", "1", 1) == 0 else {
+                        failed("Could not enable changes. Reopen idmix to try again.")
+                        return
+                    }
+                    writes = true
+                }
+            }
+        }
         started = idmix_start(demo, handleEvent)
         if started { send(["type": "metering", "enabled": metering, "history": consoleMeters]) }
         else { failed("Could not start the iD2 session.") }
@@ -333,11 +362,7 @@ struct SyncRequest: Identifiable {
     }
 
     func checkForUpdates() async {
-        let commit = Bundle.main.object(forInfoDictionaryKey: "IDMixCommit") as? String ?? ""
-        var message = await updateStatus(commit: commit)
-        // Reinstalling without the flag would make a writing copy read-only.
-        if writes && !demo { message = message.replacingOccurrences(of: "install.sh", with: "install.sh --writes") }
-        notice = .init(title: "Updates", message: message)
+        notice = await checkLatestRelease()
     }
 
     func startDemo() { send(["type": "demo"]) }
