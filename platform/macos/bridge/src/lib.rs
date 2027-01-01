@@ -170,6 +170,7 @@ struct Host {
     meter_history: bool,
     ready: bool,
     awaiting_sync: bool,
+    demo: bool,
     persist: bool,
     writes: bool,
     serial: String,
@@ -184,7 +185,7 @@ impl Host {
             controls: Ctl::all().into_iter().map(|ctl| (format!("{ctl:?}"), ctl)).collect(),
             callback, tx, device, values: HashMap::new(), pending_processing: HashMap::new(), meters: None,
             metering: true, meter_history: false,
-            ready: false, awaiting_sync: false, persist: false, writes: false, serial: String::new(),
+            ready: false, awaiting_sync: false, demo: false, persist: false, writes: false, serial: String::new(),
             connection: 0, preset_pending: false,
         }
     }
@@ -205,6 +206,7 @@ impl Host {
                 self.meters = None;
                 self.ready = false;
                 self.awaiting_sync = false;
+                self.demo = demo;
                 self.persist = !demo;
                 self.writes = demo || session::writes_enabled();
                 self.eq.set_writable(self.writes);
@@ -501,6 +503,7 @@ impl Host {
     }
 
     fn preset(&mut self, action: PresetAction, name: Option<String>) -> Result<()> {
+        if self.demo { return Err("Mixer presets are unavailable in demo mode.".into()); }
         if self.preset_pending { return Err("Another mixer preset operation is in progress.".into()); }
         let (reply, result) = mpsc::channel();
         let tx = self.tx.clone();

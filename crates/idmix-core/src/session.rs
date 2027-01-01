@@ -2,7 +2,7 @@
 //! streams meters and keeps the saved state in sync. The UI sends [`Cmd`]s and
 //! receives [`Event`]s.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -185,6 +185,7 @@ struct Conn<'a> {
     /// level into the monitor level and reads back "off", so being engaged is our state.
     reference_from: Option<Vec<u8>>,
     demo: bool,
+    demo_presets: BTreeMap<String, state::Preset>,
     writes: bool,
 }
 
@@ -221,6 +222,7 @@ impl<'a> Conn<'a> {
             audition_restore: None,
             reference_from: None,
             demo,
+            demo_presets: BTreeMap::new(),
             writes: writes_enabled() || demo,
         };
         for ctl in Ctl::all() {
@@ -547,9 +549,6 @@ impl<'a> Conn<'a> {
     }
 
     fn preset(&mut self, action: PresetAction, by_param: &HashMap<Param, Ctl>) -> Res<Result<PresetEvent, String>> {
-        if self.demo {
-            return Ok(Err("Mixer presets are unavailable in demo mode.".into()));
-        }
         if matches!(action, PresetAction::Apply { .. }) {
             if !self.writes {
                 return Ok(Err("Cannot load a mixer preset in read-only mode. Start idmix with IDMIX_ENABLE_WRITES=1.".into()));
@@ -558,30 +557,57 @@ impl<'a> Conn<'a> {
                 return Ok(Err("Choose how to sync the iD2 before loading a mixer preset.".into()));
             }
         }
-        let Some(config) = state::config_dir() else {
+        let config = if self.demo {
+            None
+        } else if let Some(config) = state::config_dir() {
+            Some(config)
+        } else {
             return Ok(Err("Cannot find the idmix configuration folder: set HOME or XDG_CONFIG_HOME.".into()));
         };
         Ok(match action {
-            PresetAction::List => state::list_presets(&config).map(PresetEvent::Listed)
-                .map_err(|e| format!("Could not list mixer presets: {e}")),
+            PresetAction::List => match config {
+                Some(config) => state::list_presets(&config).map(PresetEvent::Listed)
+                    .map_err(|e| format!("Could not list mixer presets: {e}")),
+                None => Ok(PresetEvent::Listed(self.demo_presets.keys().cloned().collect())),
+            },
             PresetAction::Save { name, host, overwrite } => {
+                let name = match state::preset_name(&name) {
+                    Ok(name) => name,
+                    Err(e) => return Ok(Err(format!("Could not save mixer preset: {e}"))),
+                };
+                if config.is_none() && !overwrite && self.demo_presets.contains_key(name) {
+                    return Ok(Ok(PresetEvent::OverwriteRequired));
+                }
                 self.drain_changes(by_param)?;
                 let preset = state::Preset { device: self.snapshot(false), host };
-                match state::save_preset(&config, &name, &preset, overwrite) {
-                    Ok(()) => Ok(PresetEvent::Saved),
-                    Err(e) if !overwrite && e.kind() == std::io::ErrorKind::AlreadyExists => Ok(PresetEvent::OverwriteRequired),
-                    Err(e) => Err(format!("Could not save mixer preset: {e}")),
+                if let Some(config) = config {
+                    match state::save_preset(&config, name, &preset, overwrite) {
+                        Ok(()) => Ok(PresetEvent::Saved),
+                        Err(e) if !overwrite && e.kind() == std::io::ErrorKind::AlreadyExists => Ok(PresetEvent::OverwriteRequired),
+                        Err(e) => Err(format!("Could not save mixer preset: {e}")),
+                    }
+                } else {
+                    self.demo_presets.insert(name.to_owned(), preset);
+                    Ok(PresetEvent::Saved)
                 }
             }
-            PresetAction::Apply { name } => match state::load_preset(&config, &name) {
-                Ok(preset) => {
-                    self.audition(None)?;
-                    self.drain_changes(by_param)?;
-                    let (applied, remaining) = self.restore_preset(preset.device)?;
-                    Ok(PresetEvent::Applied { host: preset.host, applied, remaining })
+            PresetAction::Apply { name } => {
+                let preset = if let Some(config) = config {
+                    state::load_preset(&config, &name)
+                } else {
+                    state::preset_name(&name).and_then(|name| self.demo_presets.get(name).cloned()
+                        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "No preset by that name.")))
+                };
+                match preset {
+                    Ok(preset) => {
+                        self.audition(None)?;
+                        self.drain_changes(by_param)?;
+                        let (applied, remaining) = self.restore_preset(preset.device)?;
+                        Ok(PresetEvent::Applied { host: preset.host, applied, remaining })
+                    }
+                    Err(e) => Err(format!("Could not open mixer preset: {e}")),
                 }
-                Err(e) => Err(format!("Could not open mixer preset: {e}")),
-            },
+            }
         })
     }
 
@@ -885,17 +911,60 @@ mod tests {
     }
 
     #[test]
-    fn preset_commands_refuse_demo_and_read_only_apply_before_storage() {
+    fn demo_presets_save_list_and_recall_without_changing_listening_controls() {
         let (tx, rx) = channel();
-        let (reply, result) = channel();
-        tx.send(Cmd::Preset {
-            action: PresetAction::Save { name: "../invalid".into(), host: state::PresetHost::default(), overwrite: false },
-            reply,
-        }).unwrap();
+        let command = |action| {
+            let (reply, result) = channel();
+            tx.send(Cmd::Preset { action, reply }).unwrap();
+            result
+        };
+        let host = state::PresetHost { mixer: "channel-name 0 Voice\n".into(), eq: String::new() };
+        let save = |name: &str, host, overwrite| PresetAction::Save { name: name.into(), host, overwrite };
+        let apply = || PresetAction::Apply { name: "Voice".into() };
+        let set = |ctl, value| tx.send(Cmd::Set(ctl, value)).unwrap();
+        let empty = command(PresetAction::List);
+        let invalid = command(save("../invalid", state::PresetHost::default(), false));
+        set(Ctl::Gain(0), Value::Real(10.0));
+        set(Ctl::MonitorMute, Value::Bool(true));
+        let saved = command(save(" Voice ", host.clone(), false));
+        set(Ctl::Gain(0), Value::Real(30.0));
+        set(Ctl::MonitorMute, Value::Bool(false));
+        let duplicate = command(save("Voice", state::PresetHost::default(), false));
+        let other = command(save("Instruments", state::PresetHost::default(), false));
+        let names = command(PresetAction::List);
+        let recalled = command(apply());
+        set(Ctl::Gain(0), Value::Real(20.0));
+        let replaced = command(save("Voice", host.clone(), true));
+        set(Ctl::Gain(0), Value::Real(30.0));
+        let recalled_replacement = command(apply());
         tx.send(Cmd::Quit).unwrap();
-        run(&rx, &|_| {}, true);
-        assert!(result.recv().unwrap().unwrap_err().contains("demo mode"));
 
+        let listened = RefCell::new(Vec::new());
+        let gain = RefCell::new(0.0);
+        run(&rx, &|e| match e {
+            Event::Value(Ctl::MonitorMute, value) => listened.borrow_mut().push(value.as_bool()),
+            Event::Value(Ctl::Gain(0), value) => *gain.borrow_mut() = value.as_f64(),
+            _ => {}
+        }, true);
+
+        assert_eq!(empty.recv().unwrap().unwrap(), PresetEvent::Listed(vec![]));
+        assert!(invalid.recv().unwrap().is_err());
+        for result in [saved, other, replaced] {
+            assert_eq!(result.recv().unwrap().unwrap(), PresetEvent::Saved);
+        }
+        assert_eq!(duplicate.recv().unwrap().unwrap(), PresetEvent::OverwriteRequired);
+        assert_eq!(names.recv().unwrap().unwrap(), PresetEvent::Listed(vec!["Instruments".into(), "Voice".into()]));
+        for result in [recalled, recalled_replacement] {
+            assert_eq!(result.recv().unwrap().unwrap(), PresetEvent::Applied { host: host.clone(), applied: 1, remaining: 0 });
+        }
+        let mute = listened.into_inner();
+        assert!(mute.contains(&true));
+        assert_eq!(mute.last(), Some(&false));
+        assert_eq!(gain.into_inner(), 20.0);
+    }
+
+    #[test]
+    fn preset_commands_refuse_read_only_apply_before_storage() {
         let emit = |_| {};
         let mut conn = Conn::connect(Box::new(crate::demo::DemoDevice::default()), true, &emit).unwrap();
         conn.demo = false;
