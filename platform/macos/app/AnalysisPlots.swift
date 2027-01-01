@@ -128,14 +128,16 @@ struct AnalysisOverview: View {
     var body: some View {
         let levels = session.levels
         let ticker = session.renderTick
-        VStack(spacing: 8) {
-            HStack(spacing: 8) {
+        // The spectrum reads best wide, so it gets the top row to itself. Below it: scope, bars, numbers.
+        GeometryReader { proxy in
+            // The scope is a square as tall as the bottom row, which grows with the window while the rest fits.
+            let row = max(Self.row, min(proxy.size.height * 0.48, proxy.size.width - Self.bars - Self.side - 16))
+            VStack(spacing: 8) {
                 AnalysisBarPlot(presentation: presentation, ticker: ticker, rate: session.rate)
-                AnalysisBarPlot(presentation: presentation, ticker: ticker, rate: nil).frame(width: Self.side)
-            }
-            .frame(minHeight: 125)
-            HStack(alignment: .top, spacing: 8) {
-                AnalysisVectorPlot(presentation: presentation, settings: AnalysisSettings(), ticker: ticker)
+                HStack(alignment: .top, spacing: 8) {
+                    AnalysisVectorPlot(presentation: presentation, settings: AnalysisSettings(), ticker: ticker)
+                        .frame(width: row, height: row)
+                    AnalysisBarPlot(presentation: presentation, ticker: ticker, rate: nil)
                 VStack(spacing: 5) {
                     HStack(spacing: 5) { number("Peak L", levels.peak_hold.0); number("Peak R", levels.peak_hold.1) }
                     HStack(spacing: 5) { number("RMS L", levels.rms.0); number("RMS R", levels.rms.1) }
@@ -157,11 +159,15 @@ struct AnalysisOverview: View {
                     Spacer(minLength: 0)
                 }
                 .frame(width: Self.side)
+                }
+                .frame(height: row)
             }
-            .frame(minHeight: 150)
         }
     }
 
+    /// Height the number column needs, and the narrowest the level bars may be.
+    private static let row: CGFloat = 280
+    private static let bars: CGFloat = 130
     private static let side: CGFloat = 200
 
     private func loudness(_ label: String, _ name: String, _ value: Float) -> some View {
