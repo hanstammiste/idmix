@@ -4,6 +4,8 @@ idmix is an unofficial control panel for the Audient iD2 MK3 USB audio interface
 
 The iD2 MK3 is class compliant: audio already works through your system driver. idmix adds control of the interface alongside that driver, without a kernel module. The iD2 MK3 (`2708:0015`) is the only supported and tested model. Not every control has been verified on hardware.
 
+**Goals.** The macOS app is built for performance and optimisation. The Linux app shares much of that aim, but puts working functionality first.
+
 ## Install
 
 Run these commands from the repository root.
