@@ -1,35 +1,42 @@
-# Maintainer guide (for humans and AI coding assistants)
+# Maintainer guide
 
-idmix is a desktop control app for Audient iD interfaces on Linux and macOS (Rust core + GTK4/libadwaita, GPL-3.0-or-later). It is maintained mainly by AI coding sessions for a non-developer owner. Read this file, then `docs/ROADMAP.md`; read `PRODUCT.md` (users, design principles) and `docs/PROTOCOL.md` (wire protocol) only when a task needs them. Keep this file and the roadmap up to date: they are the project's memory.
+idmix controls the Audient iD2 MK3. SwiftUI is the primary macOS app; GTK4/libadwaita is the Linux app. Keep Linux working and fix regressions; new Mac features need not be ported to Linux. Both apps use `crates/idmix-core` for device access, session safety, mixer/EQ and state.
+
+- Planning and open issues: `docs/ROADMAP.md`; feature gaps: `docs/PARITY.md`.
+- Keep these notes and the roadmap current; they are the project's memory. `scripts/shell/` is sourced by the maintainer's shell setup: do not delete it.
+- Product or design changes: read `PRODUCT.md`. Device or transport changes: read `docs/PROTOCOL.md`. Bridge changes: also read `platform/macos/bridge/PROTOCOL.md`.
 
 ## Hard rules
 
-1. **Never risk bricking the device.** Never send request 5 commands (save/load boot state, reset, erase, reboot) or anything DFU/firmware. Reads are always fine.
-2. **Writes only through idmix or `examples/probe`**, and the app is read-only unless `IDMIX_ENABLE_WRITES=1`. `--demo` runs a simulated device and must never reach the hardware, the system audio stack or the user's saved files.
-3. **No Audient material in the repo:** no binaries, decompiled code or icons. The name must not imply official status. Reverse-engineering notes stay private, outside the repo.
-4. **No personal data in the repo**, files or commit messages: no device serial, firmware version, email or details of the owner's desk setup. Commits use author `Hans Tammiste <20820802+hanstammiste@users.noreply.github.com>` (set in the repo's local git config). Contributors are named by GitHub username (owner `hanstammiste`).
-5. **Only the iD2 MK3 is tested.** Other models (iD1, iD2+, iD4, iD8) are untested; say so wherever they are mentioned.
-6. **Ask before anything goes public** beyond this repo: crates.io, AUR, announcements. Pushing to this repo is fine.
-7. Start the app (`--demo` is enough) before every commit that changes UI code; a startup crash once slipped through. Checks: `cargo build`, `cargo clippy`, `cargo test`.
-8. The owner's real device is in use for music: ask before anything audible (tones, mutes, sample-rate changes, effects on/off). Read-only checks need no asking.
+1. **Never send request 5** (save/load boot state, reset, erase, reboot) or do anything DFU/firmware. Device reads are fine.
+2. **Write only through idmix or `examples/probe`.** The app is read-only unless `IDMIX_ENABLE_WRITES=1`. Demo mode must never reach hardware, system audio or the user's saved files.
+3. **No Audient material in the repo** (code, binaries, icons, images or copied text). Keep reverse-engineering material private; do not imply Audient affiliation.
+4. **No personal data** in files or commit messages, including device serials, firmware versions, emails, local paths and desk details. Use the repository's configured Git author identity and GitHub usernames for attribution.
+5. **Only iD2 MK3 is tested.** Clearly label other models as untested wherever mentioned.
+6. **Ask before publishing outside this repository**, including packages or announcements. Pushing to this repository is fine.
+7. **Start the affected app before committing UI changes.** Demo is enough; check the window at fractional scaling on Linux as well.
+8. **Ask before anything audible**, including tones, mutes, sample-rate changes or toggling effects. Read-only checks need no permission.
 
-## Layout
+## Build and test
 
-- `crates/idmix-core`: USB transport (`usb.rs`), control table (`controls.rs`), device worker (`session.rs`), saved state (`state.rs`), filter maths (`dsp.rs`), `examples/probe.rs` (`get` / `set` / `meters` / `changes`).
-- `crates/idmix`: GTK app (`main.rs`, pages, `mixer.rs`, `prefs.rs`), stylesheet, bundled font.
-- `platform/linux/`: Linux audio backend, `platform/linux/udev/70-idmix.rules`, installer and desktop entry.
-- `platform/macos/`: CoreAudio backend, app bundle installer and plist. No udev rule is needed.
-- `platform/macos/app/` (native SwiftUI app, build with `sh platform/macos/app/build.sh [--writes]`, installs `~/Applications/idmix-native.app`) and `platform/macos/bridge/` (Rust static library with a C ABI, own cargo workspace; run `cargo test` there too). It replaces the GTK app on macOS once the owner confirms it.
-- Keep shared code in `crates/`; either OS must build without the other OS's platform directory.
+- Root Cargo workspace: shared Rust core and Linux GTK app. With the GTK development dependencies from the README available, run `cargo build`, `cargo clippy --all-targets -- -D warnings` and `cargo test` from the root. GTK stays buildable for workspace checks on macOS, but is not shipped there. For core-only checks without GTK dependencies, select `-p idmix-core`.
+- Linux app: `sh platform/linux/install.sh` installs for the current user; `./target/debug/idmix --demo` exercises a dev build without a device.
+- macOS Rust bridge: a separate Cargo workspace in `platform/macos/bridge`. Run `cargo clippy --all-targets -- -D warnings` and `cargo test` there too.
+- Native macOS app: `sh platform/macos/install.sh` builds and installs `~/Applications/idmix-native.app`; use its **Try Demo** button or pass `--demo` to its executable. See README for the macOS and toolchain requirements. The optional `--writes` belongs to the installer, not the app.
 
-On macOS, install the Homebrew packages from `README.md`. If `cargo` isn't on PATH, run
-`export PATH="$(brew --prefix rustup)/bin:$PATH"`. Build with `cargo build`, or install the
-read-only app bundle with `sh platform/macos/install.sh`.
+To compile the native app without installing or starting it, run from the repository root on macOS:
 
-## Testing the UI
-
-Run `./target/debug/idmix --demo` and look at it. Screenshots of the real window: grab with the compositor's screenshot tool. The owner is on a 4K display; check layouts at fractional scaling too.
-
-## State
-
-Read-and-write control of the iD2 MK3 is complete for monitor, outputs, mixer (Main/A/B, solo, pan, names), reverb, inputs (gain, 48V with hold-to-enable, SmartGain, compressor, 4-band EQ, phase), optical inputs, FN button and clock source. The UI follows the "Transit Line" design direction (black band, Onest font, red accent, vertical faders). Tabs: Console (mix-selectable input strips, outputs, monitor rows; it replaced the Mixer tab), Signal map, Device; the EQ is a Pro-Q-style panel. The repo is public (`hanstammiste/idmix`, one clean commit history; the owner's full dev history is on the local-only branch `history-private`). Next steps and open questions are in `docs/ROADMAP.md` under "Next session".
+```sh
+(
+    set -e
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    export MACOSX_DEPLOYMENT_TARGET=26.0
+    cargo build --release --locked --manifest-path platform/macos/bridge/Cargo.toml --target-dir "$work/rust"
+    xcrun swiftc -O -whole-module-optimization -warnings-as-errors -parse-as-library \
+        -target "$(uname -m)-apple-macos26.0" -import-objc-header platform/macos/bridge/idmix.h \
+        platform/macos/app/*.swift "$work/rust/release/libidmix_native_bridge.a" \
+        -framework IOKit -framework CoreAudio -framework CoreFoundation -framework Security \
+        -o "$work/idmix-native"
+)
+```

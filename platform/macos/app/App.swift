@@ -20,7 +20,10 @@ import SwiftUI
         .windowStyle(.hiddenTitleBar)
         .commands {
             PresetCommands(model: model)
-            CommandGroup(replacing: .appInfo) { Button("About idmix") { about = true } }
+            CommandGroup(replacing: .appInfo) {
+                Button("About idmix") { about = true }
+                Button("Check for Updates…") { Task { await model.checkForUpdates() } }
+            }
         }
 
         Window("Output Meters", id: "output-meters") {

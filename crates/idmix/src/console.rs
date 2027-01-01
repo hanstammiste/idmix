@@ -400,11 +400,6 @@ fn output_meters_button(ui: &Rc<Ui>) -> gtk::Button {
             .default_width(420).default_height(420).child(&content).build();
         detached.add_css_class("idmix");
         let header = adw::HeaderBar::new();
-        #[cfg(target_os = "macos")]
-        {
-            crate::chrome::macos_window_controls(&header, "close:");
-            crate::chrome::macos_close_shortcut(&detached);
-        }
         let dock = gtk::Button::with_label("Close & Dock");
         let weak = detached.downgrade();
         dock.connect_clicked(move |_| {

@@ -332,6 +332,14 @@ struct SyncRequest: Identifiable {
         send(["type": "loopback_virtual", "source": virtualPair])
     }
 
+    func checkForUpdates() async {
+        let commit = Bundle.main.object(forInfoDictionaryKey: "IDMixCommit") as? String ?? ""
+        var message = await updateStatus(commit: commit)
+        // Reinstalling without the flag would make a writing copy read-only.
+        if writes && !demo { message = message.replacingOccurrences(of: "install.sh", with: "install.sh --writes") }
+        notice = .init(title: "Updates", message: message)
+    }
+
     func startDemo() { send(["type": "demo"]) }
 
     func sync(_ choice: String) {

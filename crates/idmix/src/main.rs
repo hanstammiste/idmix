@@ -16,6 +16,7 @@ mod wheel;
 
 mod chrome;
 mod console;
+#[cfg(target_os = "linux")]
 mod font;
 mod settings;
 mod smartgain_ui;
@@ -175,8 +176,6 @@ fn build(app: &adw::Application) {
         .build();
     // Added, not set: setting css-classes would drop GTK's own window classes (background).
     window.add_css_class("idmix");
-    #[cfg(target_os = "macos")]
-    chrome::macos_close_shortcut(&window);
     window.present();
 
     glib::spawn_future_local(async move {
@@ -188,6 +187,7 @@ fn build(app: &adw::Application) {
 
 
 fn main() -> glib::ExitCode {
+    #[cfg(target_os = "linux")]
     font::register_font();
     // The simulated device runs as its own copy, next to the real app or another demo.
     let flags = if std::env::args().any(|a| a == "--demo") { gtk::gio::ApplicationFlags::NON_UNIQUE } else { gtk::gio::ApplicationFlags::default() };
@@ -200,8 +200,6 @@ fn main() -> glib::ExitCode {
         }
     });
     app.add_action(&quit);
-    #[cfg(target_os = "macos")]
-    app.set_accels_for_action("app.quit", &["<Meta>q"]);
     app.connect_activate(|app| {
         if let Some(window) = app.active_window() {
             window.present();

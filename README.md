@@ -1,39 +1,29 @@
 # idmix
 
-A control panel for the Audient iD2 MK3 USB audio interface on Linux and macOS.
+idmix is an unofficial control panel for the Audient iD2 MK3 USB audio interface. **The native macOS app is the primary app.** Linux has a GTK app that receives fixes but may lag on features.
 
-Audio already works on both platforms because the iD2 is class compliant. idmix adds controls for monitoring, output routing (for example, what the headphones play), loopback, preamps, optical mode and the FN button. It works alongside the system audio driver and needs no kernel module.
-
-> **Status: early.** Every control is decoded, but not every one has been checked on hardware yet.
-> idmix is unofficial and not affiliated with or endorsed by Audient. "Audient" and "iD" are trademarks of Audient Ltd.
-
-## Supported devices
-
-| Device | USB ID | Status |
-|---|---|---|
-| iD2 MK3 | `2708:0015` | in development; only tested with an iD2 MK3 |
-
-Other MK3 models (iD1, iD2 Plus, iD4 Plus, iD8 Plus) use the same protocol but different channel layouts. They aren't supported yet.
+The iD2 MK3 is class compliant: audio already works through your system driver. idmix adds control of the interface alongside that driver, without a kernel module. The iD2 MK3 (`2708:0015`) is the only supported and tested model. Not every control has been verified on hardware.
 
 ## Install
 
-Run the commands below from the idmix folder. You can delete `platform/linux/` on macOS, or `platform/macos/` on Linux, and still build.
+Run these commands from the repository root.
 
-### macOS
+### macOS (native)
+
+Requires macOS 26 or later, the Command Line Tools for Xcode with a macOS 26 SDK or newer, and stable Rust installed through [rustup](https://rustup.rs/). No GTK libraries or USB permission rule are needed.
 
 ```sh
-brew install rustup gtk4 libadwaita pkgconf librsvg
-"$(brew --prefix rustup)/bin/rustup" default stable
+xcode-select --install  # if the command line tools are not already installed
 sh platform/macos/install.sh
 ```
 
-Open **idmix** from Spotlight or your home folder's `Applications` folder. No USB permission rule is needed.
-This is a local install: keep the Homebrew libraries installed. USB reads work with Apple's audio
-driver. Most controls, and sample rate and clock source changes, haven't been tried on macOS yet.
+Open `idmix-native.app` from your home folder's `Applications` folder. The installer only replaces its own native bundle.
 
-### Linux
+To update, choose **idmix → Check for Updates…**, then `git pull` and run the installer again. That menu item is the only time the app goes online.
 
-Install Rust (stable) and the GTK 4 and libadwaita development packages, then run:
+### Linux (GTK)
+
+Install stable Rust, `pkg-config`, and the GTK 4 (4.12+), libadwaita (1.6+) and Fontconfig development packages for your distribution. Sample-rate and clock-source changes use PipeWire (`pw-metadata`) and ALSA (`amixer`), respectively.
 
 ```sh
 sudo install -m644 platform/linux/udev/70-idmix.rules /etc/udev/rules.d/
@@ -42,53 +32,47 @@ sudo udevadm trigger --action=change --subsystem-match=usb --attr-match=idVendor
 sh platform/linux/install.sh
 ```
 
-The rule lets your user access the iD2. The script installs an app-menu entry and `~/.local/bin/idmix`.
+The udev rule allows access to the iD2. The installer adds an app-menu entry and installs `~/.local/bin/idmix`.
 
-Both installers launch idmix **read-only** by default. To allow changes, rerun your installer with
-`--writes`. Quit any running copy before relaunching. On macOS, idmix sets the sample rate and
-clock source through CoreAudio. On Linux, it uses PipeWire for the sample rate and ALSA for the
-clock source.
+### Enable changes or try the demo
 
-### Try it without an iD2
+Both apps start **read-only** by default. To enable changes from the installed app on macOS, rerun `sh platform/macos/install.sh --writes`; on Linux, rerun `sh platform/linux/install.sh --writes` and launch from the app menu. Quit the running app before reinstalling. The Linux command-line binary is still read-only unless launched with `IDMIX_ENABLE_WRITES=1`.
 
-```sh
-./target/release/idmix --demo
-```
+Without the interface connected, choose **Try Demo** in the app. On Linux you can also run `~/.local/bin/idmix --demo`. The demo simulates the device and meters without touching hardware, system audio or your saved settings.
 
-Demo mode runs against a simulated iD2 in memory: every control works and the meters move, but
-nothing is sent to the device or the system audio stack, and nothing is saved. Without a connected
-iD2, idmix also offers a "Try the demo" button.
+## Features
 
-## Screenshots
+**Both apps:**
 
-The simulated demo device, in the dark theme. No real device or personal settings are shown.
+- Main, Mix A and Mix B, with channel faders, pan, stereo linking and Comfort Reverb sends.
+- Monitor and headphone control, speaker and loopback routing, talkback and a separate output meters window.
+- Mic gain, hold-to-enable 48V, tone controls and SmartGain; compressor and visual four-band EQ for analogue and optical inputs.
+- Optical mode, FN assignment, sample rate and clock source (via CoreAudio on macOS).
+
+**Native macOS app:** mixer preset Save/Open, hold-to-audition for Mix A/B, adjustable monitor reference level, separate left/right output routing and direct computer playback to headphones.
+
+**Linux GTK app:** configurable fader click and mouse-wheel behaviour (including modifier keys and step sizes). The macOS-only features listed above are not available in GTK.
+
+**Safety:** Enabling writes allows changes that can be audible or affect connected gear. idmix does not update firmware, reset the interface or save to its standalone flash memory. RoomTune and manual monitor correction are not implemented.
+
+## Linux screenshots
+
+The GTK app in dark mode with the simulated device. These screenshots do not show the native macOS app.
 
 **Console — Main mix**
 
-![Console with input strips, outputs and monitor controls](docs/screenshots/console.png)
+![Linux Console with input strips, outputs and monitor controls](docs/screenshots/console.png)
 
 **Input processing — EQ and compressor**
 
-![Console with the inline EQ and compressor panel open](docs/screenshots/processing.png)
+![Linux Console with the inline EQ and compressor panel open](docs/screenshots/processing.png)
 
 **Settings**
 
-![Settings page showing the simulated device and its settings](docs/screenshots/device.png)
+![Linux Settings page showing the simulated device and its settings](docs/screenshots/device.png)
 
-## What it does not do (yet)
+## License and credits
 
-- RoomTune / monitor correction
-- Firmware updates. Use Audient's software for those.
+GPL-3.0-or-later; see [LICENSE](LICENSE). The Linux app ships Onest (Copyright 2021 The Onest Project Authors) under the [SIL Open Font License 1.1](crates/idmix/fonts/OFL.txt). See the [protocol notes](docs/PROTOCOL.md) for how device access works.
 
-## How it works
-
-See [docs/PROTOCOL.md](docs/PROTOCOL.md).
-
-## License
-
-GPL-3.0-or-later. See [LICENSE](LICENSE).
-
-## Credits
-
-idmix ships the Onest typeface (Copyright 2021 The Onest Project Authors), licensed under the
-SIL Open Font License 1.1; see `crates/idmix/fonts/OFL.txt`.
+idmix is not affiliated with or endorsed by Audient. “Audient” and “iD” are trademarks of Audient Ltd.

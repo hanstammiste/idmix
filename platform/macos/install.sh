@@ -1,48 +1,48 @@
 #!/bin/sh
-# Build and install a local app that uses the Homebrew libraries in place.
+# Build and install the native macOS app for the current user.
 set -eu
 case "$#:${1-}" in
     0:|1:--writes) ;;
     *) printf 'Usage: %s [--writes]\n' "$0" >&2; exit 2 ;;
 esac
 
-cd "$(dirname "$0")/../.."
-brew_prefix=$(brew --prefix)
-export PATH="$PATH:$brew_prefix/opt/rustup/bin:$brew_prefix/bin"
-cargo build --release
+cd "$(dirname "$0")/app"
+if command -v brew >/dev/null 2>&1; then
+    export PATH="$PATH:$(brew --prefix)/opt/rustup/bin"
+fi
+export MACOSX_DEPLOYMENT_TARGET=26.0
+cargo build --release --locked --manifest-path ../bridge/Cargo.toml --target-dir ../bridge/target
 
 apps="$HOME/Applications"
-app="$apps/idmix.app"
+app="$apps/idmix-native.app"
 mkdir -p "$apps"
 if [ -e "$app" ] || [ -L "$app" ]; then
-    if [ -L "$app" ] || [ "$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist" 2>/dev/null)" != io.github.idmix ]; then
-        printf 'Refusing to replace %s: not an idmix app bundle.\n' "$app" >&2
+    if [ -L "$app" ] || [ "$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist" 2>/dev/null)" != io.github.idmix.native ]; then
+        printf 'Refusing to replace %s: not an idmix native app bundle.\n' "$app" >&2
         exit 1
     fi
 fi
 
-stage=$(mktemp -d "$apps/.idmix.XXXXXX")
+stage=$(mktemp -d "$apps/.idmix-native.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
-bundle="$stage/idmix.app"
+bundle="$stage/idmix-native.app"
 contents="$bundle/Contents"
-icons="$stage/idmix.iconset"
-mkdir -p "$contents/MacOS" "$contents/Resources" "$icons"
-install -m755 target/release/idmix "$contents/MacOS/idmix"
-plist="$contents/Info.plist"
-install -m644 platform/macos/Info.plist "$plist"
-# Finder doesn't inherit Homebrew's GTK data and schema search path.
-plutil -insert LSEnvironment -dictionary "$plist"
-plutil -insert LSEnvironment.XDG_DATA_DIRS -string "$brew_prefix/share:/usr/local/share:/usr/share" "$plist"
+mkdir -p "$contents/MacOS"
+install -m644 Info.plist "$contents/Info.plist"
 if [ "${1-}" = --writes ]; then
-    plutil -insert LSEnvironment.IDMIX_ENABLE_WRITES -string 1 "$plist"
+    plutil -insert LSEnvironment -dictionary "$contents/Info.plist"
+    plutil -insert LSEnvironment.IDMIX_ENABLE_WRITES -string 1 "$contents/Info.plist"
 fi
-
-svg=data/io.github.idmix.svg
-for size in 16 32 128 256 512; do
-    rsvg-convert -w "$size" -o "$icons/icon_${size}x${size}.png" "$svg"
-    rsvg-convert -w "$((size * 2))" -o "$icons/icon_${size}x${size}@2x.png" "$svg"
-done
-iconutil --convert icns --output "$contents/Resources/idmix.icns" "$icons"
+xcrun swiftc -O -whole-module-optimization -warnings-as-errors -parse-as-library \
+    -target "$(uname -m)-apple-macos26.0" -import-objc-header ../bridge/idmix.h \
+    ./*.swift ../bridge/target/release/libidmix_native_bridge.a \
+    -framework IOKit -framework CoreAudio -framework CoreFoundation -framework Security \
+    -o "$contents/MacOS/idmix-native"
+# What "Check for Updates" compares with GitHub; empty outside a git checkout.
+plutil -insert IDMixCommit -string "$(git rev-parse HEAD 2>/dev/null || true)" "$contents/Info.plist"
+mkdir -p "$contents/Resources" "$stage/idmix.iconset"
+"$contents/MacOS/idmix-native" --write-iconset "$stage/idmix.iconset"
+iconutil -c icns -o "$contents/Resources/idmix.icns" "$stage/idmix.iconset"
 codesign --sign - "$bundle"
 codesign --verify --strict "$bundle"
 

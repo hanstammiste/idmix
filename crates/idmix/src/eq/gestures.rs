@@ -24,7 +24,7 @@ fn dragged_band(start: Band, dx: f64, dy: f64, plot: Plot, fine: bool, q_mode: b
 impl Eq {
     pub(super) fn graph(self: &Rc<Self>, input: usize) -> gtk::DrawingArea {
         let area = gtk::DrawingArea::builder().content_height(72).hexpand(true).vexpand(true).focusable(true).build();
-        area.set_tooltip_text(Some(&format!("Drag a node: frequency + gain · Shift: fine drag · Ctrl/{} + vertical drag: Q\nWheel over node: Q (follows knob wheel scope and hold-key settings)\nDouble-click node: reset · Double-click empty graph: enable a disabled bell\nRight-click node: band menu · Arrow keys: nudge selected band · Tab/Shift+Tab: cycle bands · Escape: leave graph", crate::widgets::OPTION_KEY)));
+        area.set_tooltip_text(Some("Drag a node: frequency + gain · Shift: fine drag · Ctrl/Alt + vertical drag: Q\nWheel over node: Q (follows knob wheel scope and hold-key settings)\nDouble-click node: reset · Double-click empty graph: enable a disabled bell\nRight-click node: band menu · Arrow keys: nudge selected band · Tab/Shift+Tab: cycle bands · Escape: leave graph"));
         let pointer = Rc::new(Cell::new(None::<(f64, f64)>));
         let (me, p) = (self.clone(), pointer.clone());
         area.set_draw_func(move |area, cr, w, h| {
@@ -96,32 +96,18 @@ impl Eq {
         drag.connect_drag_end(move |_, _, _| active.set(None));
         area.add_controller(drag.clone());
         click.group_with(&drag);
-        use gtk::EventControllerScrollFlags as Flags;
-        let flags = if cfg!(target_os = "macos") { Flags::BOTH_AXES } else { Flags::VERTICAL };
-        let scroll = gtk::EventControllerScroll::new(flags);
+        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
         scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
-        #[cfg(target_os = "macos")]
-        let trackpad = crate::wheel::TrackpadSteps::new(&scroll);
         let (me, p) = (self.clone(), pointer);
-        scroll.connect_scroll(move |c, _dx, dy| {
-            let vertical = !cfg!(target_os = "macos") || dy.abs() > _dx.abs();
-            if !vertical || dy == 0.0 || !crate::wheel::knob_allowed(c.current_event_state()) {
-                #[cfg(target_os = "macos")]
-                trackpad.reset();
+        scroll.connect_scroll(move |c, _, dy| {
+            if dy == 0.0 || !crate::wheel::knob_allowed(c.current_event_state()) {
                 return gtk::glib::Propagation::Proceed;
             }
             let (Some(widget), Some((x, y))) = (c.widget(), p.get()) else { return gtk::glib::Propagation::Proceed };
             let plot = Plot::new(f64::from(widget.width()), f64::from(widget.height()), me.ranges[input].get());
             let Some(n) = hit_test(&me.bands.borrow()[input], plot, x, y) else {
-                #[cfg(target_os = "macos")]
-                trackpad.reset();
                 return gtk::glib::Propagation::Proceed;
             };
-            #[cfg(target_os = "macos")]
-            let dy = trackpad.take(dy, c.unit());
-            if dy == 0.0 {
-                return gtk::glib::Propagation::Stop;
-            }
             me.selected[input].set(n);
             {
                 let mut bands = me.bands.borrow_mut();

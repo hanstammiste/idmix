@@ -29,38 +29,8 @@ enum Target { Fader, Knob }
 
 const MODIFIERS: [gdk::ModifierType; 4] = [
     gdk::ModifierType::CONTROL_MASK, gdk::ModifierType::SHIFT_MASK, gdk::ModifierType::ALT_MASK,
-    if cfg!(target_os = "macos") { gdk::ModifierType::META_MASK } else { gdk::ModifierType::SUPER_MASK },
+    gdk::ModifierType::SUPER_MASK,
 ];
-
-#[cfg(target_os = "macos")]
-#[derive(Clone, Default)]
-pub(crate) struct TrackpadSteps(std::rc::Rc<std::cell::Cell<f64>>);
-
-#[cfg(target_os = "macos")]
-impl TrackpadSteps {
-    pub(crate) fn new(controller: &gtk::EventControllerScroll) -> Self {
-        let steps = Self::default();
-        let state = steps.clone();
-        controller.connect_scroll_end(move |_| state.reset());
-        steps
-    }
-
-    pub(crate) fn reset(&self) {
-        self.0.set(0.0);
-    }
-
-    pub(crate) fn take(&self, dy: f64, unit: gdk::ScrollUnit) -> f64 {
-        if unit != gdk::ScrollUnit::Surface {
-            self.reset();
-            return dy;
-        }
-        // Surface events are pixels, not notches; keep sub-step motion until the next event.
-        const PIXELS_PER_STEP: f64 = 24.0;
-        let delta = self.0.get() + dy;
-        self.0.set(delta % PIXELS_PER_STEP);
-        (delta / PIXELS_PER_STEP).trunc()
-    }
-}
 
 fn allowed(prefs: crate::prefs::FaderWheel, target: Target, state: gdk::ModifierType) -> bool {
     let enabled = match target {
@@ -73,24 +43,14 @@ fn allowed(prefs: crate::prefs::FaderWheel, target: Target, state: gdk::Modifier
 
 fn connect(widget: &impl IsA<gtk::Widget>, target: Target, change: impl Fn(f64, usize) + 'static) {
     use gtk::EventControllerScrollFlags as Flags;
-    let flags = if cfg!(target_os = "macos") { Flags::BOTH_AXES } else { Flags::VERTICAL | Flags::DISCRETE };
-    let wheel = gtk::EventControllerScroll::new(flags);
+    let wheel = gtk::EventControllerScroll::new(Flags::VERTICAL | Flags::DISCRETE);
     wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
-    #[cfg(target_os = "macos")]
-    let trackpad = TrackpadSteps::new(&wheel);
-    wheel.connect_scroll(move |c, _dx, dy| {
+    wheel.connect_scroll(move |c, _, dy| {
         let prefs = crate::prefs::fader_wheel();
-        let vertical = !cfg!(target_os = "macos") || dy.abs() > _dx.abs();
-        if !vertical || dy == 0.0 || !allowed(prefs, target, c.current_event_state()) {
-            #[cfg(target_os = "macos")]
-            trackpad.reset();
+        if dy == 0.0 || !allowed(prefs, target, c.current_event_state()) {
             return glib::Propagation::Proceed;
         }
-        #[cfg(target_os = "macos")]
-        let dy = trackpad.take(dy, c.unit());
-        if dy != 0.0 {
-            change(-dy, prefs.step as usize);
-        }
+        change(-dy, prefs.step as usize);
         glib::Propagation::Stop
     });
     widget.add_controller(wheel);
@@ -199,20 +159,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn trackpad_accumulates_pixels_without_scaling_wheel_notches() {
-        let steps = TrackpadSteps::default();
-        use gdk::ScrollUnit::{Surface, Wheel};
-        assert_eq!(steps.take(11.0, Surface), 0.0);
-        assert_eq!(steps.take(20.0, Surface), 1.0);
-        assert_eq!(steps.take(-33.0, Surface), -1.0);
-        steps.reset();
-        assert_eq!(steps.take(-23.0, Surface), 0.0);
-        assert_eq!(steps.take(-1.0, Wheel), -1.0);
-        assert_eq!(steps.take(-1.0, Surface), 0.0);
     }
 
     #[test]

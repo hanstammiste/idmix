@@ -41,7 +41,7 @@ pub fn pan() -> gtk::Scale {
     scale.set_draw_value(false);
     scale.set_has_origin(false);
     scale.add_css_class("pan");
-    scale.set_tooltip_text(Some(&format!("Pan · drag left/right · Double-click or {0}+double-click: centre on release · {0}-drag never changes pan · Wheel follows knob settings", crate::widgets::OPTION_KEY)));
+    scale.set_tooltip_text(Some("Pan · drag left/right · Double-click or Alt+double-click: centre on release · Alt-drag never changes pan · Wheel follows knob settings"));
     // The invisible, zero-width native thumb cannot be grabbed reliably.
     let drag = gtk::GestureDrag::new();
     drag.set_propagation_phase(gtk::PropagationPhase::Capture);

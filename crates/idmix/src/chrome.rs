@@ -9,8 +9,6 @@ pub(crate) fn header(ui: &Rc<Ui>, stack: &adw::ViewStack, switcher: &gtk::Box) -
     let header = adw::HeaderBar::new();
     header.add_css_class("band");
     header.set_show_title(false);
-    #[cfg(target_os = "macos")]
-    macos_window_controls(&header, "close,minimize,maximize:");
     header.pack_start(&gtk::Label::builder().label("idmix").css_classes(["logo"]).build());
     header.pack_start(switcher);
     let status_button = gtk::Button::builder().child(&ui.band_status)
@@ -44,30 +42,6 @@ pub(crate) fn header(ui: &Rc<Ui>, stack: &adw::ViewStack, switcher: &gtk::Box) -
         .tooltip_text("Application menu").popover(&menu).build());
     tab_buttons(stack, switcher, &header);
     header
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn macos_window_controls(header: &adw::HeaderBar, layout: &str) {
-    header.set_show_start_title_buttons(false);
-    header.set_show_end_title_buttons(false);
-    let controls = gtk::WindowControls::new(gtk::PackType::Start);
-    controls.set_decoration_layout(Some(layout));
-    // GTK 4.18 lets this public widget reserve space for AppKit's traffic lights.
-    if controls.has_property("use-native-controls") {
-        controls.set_property("use-native-controls", true);
-    }
-    header.pack_start(&controls);
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn macos_close_shortcut(window: &impl IsA<gtk::Window>) {
-    let controller = gtk::ShortcutController::new();
-    controller.set_scope(gtk::ShortcutScope::Managed);
-    controller.add_shortcut(gtk::Shortcut::new(
-        Some(gtk::KeyvalTrigger::new(gtk::gdk::Key::w, gtk::gdk::ModifierType::META_MASK)),
-        Some(gtk::NamedAction::new("window.close")),
-    ));
-    window.as_ref().add_controller(controller);
 }
 
 /// Theme-independent symbolic navigation, drawn at the output's native scale.

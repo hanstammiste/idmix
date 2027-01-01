@@ -68,7 +68,7 @@ impl Knob {
             gtk::accessible::Property::ValueMin(min),
             gtk::accessible::Property::ValueMax(max),
         ]);
-        dial.set_tooltip_text(Some(&format!("Drag right/up to increase, left/down to decrease · Shift: fine · Wheel or arrow keys · Double-click or {0}+double-click: reset on release · {0}-drag never changes the value", crate::widgets::OPTION_KEY)));
+        dial.set_tooltip_text(Some("Drag right/up to increase, left/down to decrease · Shift: fine · Wheel or arrow keys · Double-click or Alt+double-click: reset on release · Alt-drag never changes the value"));
         let label = gtk::Label::new(None);
         label.add_css_class("knob-value");
         let stack = gtk::Stack::builder().hhomogeneous(false).vhomogeneous(false).build();
@@ -240,7 +240,7 @@ impl Inner {
         let text = (self.fmt)(self.value.get());
         self.label.set_label(&text);
         self.dial.update_property(&[gtk::accessible::Property::ValueNow(self.value.get()), gtk::accessible::Property::ValueText(&text)]);
-        self.dial.set_tooltip_text(Some(&format!("{}: {text}\nDrag right/up to increase, left/down to decrease · Shift: fine · Wheel or arrows · Double-click or {key}+double-click: reset on release · {key}-drag never changes the value", self.caption.text(), key = crate::widgets::OPTION_KEY)));
+        self.dial.set_tooltip_text(Some(&format!("{}: {text}\nDrag right/up to increase, left/down to decrease · Shift: fine · Wheel or arrows · Double-click or Alt+double-click: reset on release · Alt-drag never changes the value", self.caption.text())));
         self.dial.queue_draw();
     }
     fn change(&self, value: f64) {

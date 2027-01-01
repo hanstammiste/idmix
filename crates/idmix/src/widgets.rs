@@ -137,8 +137,6 @@ pub(crate) fn slider(min: f64, max: f64, step: f64) -> gtk::Scale {
     s
 }
 
-pub(crate) const OPTION_KEY: &str = if cfg!(target_os = "macos") { "Option" } else { "Alt" };
-
 /// A completed double-click only: GTK still emits `released` after movement stops a click.
 pub(crate) fn reset_click(reset: impl Fn() + 'static) -> gtk::GestureClick {
     let click = gtk::GestureClick::new();
