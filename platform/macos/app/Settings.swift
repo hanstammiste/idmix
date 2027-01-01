@@ -14,7 +14,7 @@ enum Appearance {
 enum Surface {
     static let card = dynamic(light: NSColor(white: 1, alpha: 0.92), dark: NSColor(white: 1, alpha: 0.09))
     /// Laid over the window's frosted background.
-    static let shade = dynamic(light: NSColor(white: 0, alpha: 0.09), dark: NSColor(white: 0, alpha: 0.28))
+    static let shade = dynamic(light: NSColor(white: 0, alpha: 0.05), dark: NSColor(white: 0, alpha: 0.28))
 
     private static func dynamic(light: NSColor, dark: NSColor) -> Color {
         Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light })
