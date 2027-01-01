@@ -157,7 +157,7 @@ struct DetachedMeters: View {
     @ViewBuilder private func analysisPlot(_ presentation: AnalysisPresentation) -> some View {
         switch tab {
         case .meters: EmptyView()
-        case .total: AnalysisTotalyser(session: session, presentation: presentation)
+        case .total: AnalysisOverview(session: session, presentation: presentation)
         case .vector:
             VStack(alignment: .leading, spacing: 6) {
                 AnalysisVectorPlot(presentation: presentation, settings: settings, ticker: session.renderTick)

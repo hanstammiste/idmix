@@ -1,21 +1,26 @@
+import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct AnalysisControlPanel: View {
     let tab: AnalysisTab
     @Binding var settings: AnalysisSettings
+    @Environment(\.dismiss) private var dismiss
+    /// What Cancel returns to: the settings as they were when the panel opened.
+    @LocalState private var opened: AnalysisSettings?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("\(tab.rawValue) Settings").font(.headline).accessibilityAddTraits(.isHeader)
             if tab == .vector {
-                Form {
-                    seconds("Release time", $settings.release, in: 0.1...1.4)
-                    Toggle("Decode M/S", isOn: $settings.decodeMS)
-                    Toggle("X/Y mode", isOn: $settings.xyMode)
-                    Toggle("Auto gain", isOn: $settings.autoGain)
-                    seconds("AGC rise time", $settings.agcRise, in: 0.1...10).disabled(!settings.autoGain)
-                    Toggle("Show phase meter", isOn: $settings.phaseMeter)
-                    seconds("Phase integration time", $settings.phaseIntegration, in: 0.1...3).disabled(!settings.phaseMeter)
+                VStack(alignment: .leading, spacing: 8) {
+                    timed("Release Time", $settings.release, in: 0.1...3, digits: 1)
+                    on("Decode M/S", $settings.decodeMS)
+                    on("X/Y-Mode", $settings.xyMode)
+                    on("Enable Auto Gain", $settings.autoGain)
+                    timed("Rise Time AGC", $settings.agcRise, in: 0.1...10, digits: 1).disabled(!settings.autoGain)
+                    on("Show Phase Meter", $settings.phaseMeter)
+                    timed("Phase Meter Int. Time", $settings.phaseIntegration, in: 0.1...2, digits: 2).disabled(!settings.phaseMeter)
                 }
             } else if tab == .spectrum {
                 Form {
@@ -52,17 +57,61 @@ struct AnalysisControlPanel: View {
                     .foregroundStyle(.secondary)
             }
             Divider()
-            Button("Default") { settings = AnalysisSettings() }
-                .help("Restore all analysis settings to their defaults")
+            HStack(spacing: 6) {
+                Button("Load…", action: load)
+                Button("Save…", action: save)
+                Button("Default") { settings = AnalysisSettings() }
+                    .help("Restore all analysis settings to their defaults")
+                Spacer()
+                Button("Cancel") {
+                    if let opened { settings = opened }
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
         }
+        .onAppear { if opened == nil { opened = settings } }
         .padding(14)
-        .frame(width: 350)
+        .frame(width: 420)
     }
 
-    private func seconds(_ label: String, _ value: Binding<Double>, in range: ClosedRange<Double>) -> some View {
-        Stepper(value: value, in: range, step: 0.1) {
-            Text("\(label): \(value.wrappedValue.formatted(.number.precision(.fractionLength(1)))) s")
+    private func timed(_ label: String, _ value: Binding<Double>, in range: ClosedRange<Double>, digits: Int) -> some View {
+        HStack(spacing: 8) {
+            Text(label).frame(width: 140, alignment: .leading)
+            TextField(label, value: Binding { value.wrappedValue } set: { value.wrappedValue = min(range.upperBound, max(range.lowerBound, $0)) },
+                      format: .number.precision(.fractionLength(digits)))
+                .labelsHidden().multilineTextAlignment(.trailing).monospacedDigit()
+                .frame(width: 56)
+            Text("s").foregroundStyle(.secondary)
+            Slider(value: value, in: range)
+                .labelsHidden()
+                .accessibilityLabel(label)
         }
+    }
+
+    private func on(_ label: String, _ value: Binding<Bool>) -> some View {
+        HStack(spacing: 8) {
+            Text(label).frame(width: 140, alignment: .leading)
+            Toggle("On", isOn: value).accessibilityLabel(label)
+        }
+    }
+
+    private func save() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "idmix analysis settings.json"
+        let current = settings
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { try JSONEncoder().encode(current).write(to: url) } catch { NSAlert(error: error).runModal() }
+    }
+
+    private func load() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { settings = try JSONDecoder().decode(AnalysisSettings.self, from: Data(contentsOf: url)) }
+        catch { NSAlert(error: error).runModal() }
     }
 
     private func decibels(_ label: String, _ value: Binding<Double>, in range: ClosedRange<Double>) -> some View {

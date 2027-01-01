@@ -178,7 +178,10 @@ final class AnalysisGraphics: @unchecked Sendable {
             if (state.z == 1) ink = half3(ramp(v, 0.62, 1.0), ramp(v, 0.14, 0.85), ramp(v, 0.0, 0.58));
             return half4(ink, 1);
         }
-        struct Levels { float peak[2], hold[2], rms[2], correlation, bands[36], bandHold[36]; };
+        struct Levels {
+            float peak[2], hold[2], rms[2], correlation, bands[36], bandHold[36];
+            float lufsMomentary, lufsShortTerm, lufsIntegrated;
+        };
         fragment half4 meter(Quad q [[stage_in]], constant Levels &levels [[buffer(0)]],
                              constant uint2 &mode [[buffer(1)]], constant float2 &size [[buffer(2)]]) {
             constexpr half3 green(0.19, 0.87, 0.41), yellow(1, 0.86, 0.32), black(0.035), cyan(0.22, 0.92, 0.98);

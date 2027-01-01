@@ -4,7 +4,7 @@ import QuartzCore
 import Synchronization
 
 enum AnalysisTab: String, CaseIterable, Sendable {
-    case meters = "Meters", total = "Totalyser", vector = "Vector Scope", spectrum = "Spectroscope"
+    case meters = "Meters", total = "idlyser", vector = "Vector Scope", spectrum = "Spectroscope"
 }
 
 struct AnalysisSettings: Codable, Equatable, Sendable {
@@ -26,7 +26,7 @@ struct AnalysisSettings: Codable, Equatable, Sendable {
     }
 
     var source = Source.loopback
-    var release = 0.30
+    var release = 1.0
     var decodeMS = false
     var xyMode = false
     var autoGain = true
@@ -123,6 +123,12 @@ struct AnalysisSnapshot: @unchecked Sendable {
         }
     }
 
+    func resetLoudness() {
+        guard let worker else { return }
+        worker.resetLoudness.store(true, ordering: .releasing)
+        worker.wake.signal()
+    }
+
     func requestPermission() {
         guard status == .needsPermission else { return }
         Task { _ = await AVCaptureDevice.requestAccess(for: .audio) }
@@ -153,6 +159,7 @@ private final class AnalysisWorker: @unchecked Sendable {
     let config: Mutex<AnalysisConfiguration>
     let output: AnalysisPresentation
     let wake = AnalysisWake()
+    let resetLoudness = Atomic(false)
     private let stopping = Atomic(false)
 
     init(configuration: AnalysisConfiguration, output: AnalysisPresentation) {
@@ -204,15 +211,9 @@ private final class AnalysisWorker: @unchecked Sendable {
             autoreleasepool {
                 let settings = config.withLock { $0 }
                 let now = CACurrentMediaTime()
-                if let demo {
+                if demo != nil {
                     if measurement == nil {
                         measurement = AnalysisMeasurement(rate: AnalysisDemo.rate, configuration: settings, output: output)
-                    }
-                    if let measurement {
-                        measurement.configure(settings)
-                        demo.produce(now: now) { left, right, gaps, count in
-                            measurement.process(left, right, gaps: gaps, frames: count, summary: &summary)
-                        }
                     }
                 } else {
                     if settings.settings.source != active.settings.source {
@@ -245,8 +246,17 @@ private final class AnalysisWorker: @unchecked Sendable {
                             }
                         }
                     }
-                    if let capture, let measurement {
-                        measurement.configure(settings)
+                }
+                if let measurement {
+                    measurement.configure(settings)
+                    if resetLoudness.exchange(false, ordering: .acquiring) {
+                        measurement.resetLoudness(summary: &summary)
+                    }
+                    if let demo {
+                        demo.produce(now: now) { left, right, gaps, count in
+                            measurement.process(left, right, gaps: gaps, frames: count, summary: &summary)
+                        }
+                    } else if let capture {
                         let count = capture.ring.consume { left, right, gaps, count in
                             measurement.process(left, right, gaps: gaps, frames: count, summary: &summary)
                         }
@@ -312,6 +322,12 @@ private final class AnalysisMeasurement {
             warmed = 0
         }
         if next.phaseTime != old.phaseTime { setAnalyzer() }
+    }
+
+    func resetLoudness(summary: inout AnalysisSnapshot) {
+        idmix_analyzer_reset_loudness(analyzer)
+        idmix_analyzer_read(analyzer, &summary.levels)
+        summary.revision &+= 1
     }
 
     private func setAnalyzer() {

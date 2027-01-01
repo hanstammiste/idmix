@@ -23,6 +23,7 @@ typedef struct {
 } IdmixAnalyzerSettings;
 typedef struct {
     float peak[2], peak_hold[2], rms[2], correlation, bands[IDMIX_BANDS], band_peaks[IDMIX_BANDS];
+    float lufs_momentary, lufs_short_term, lufs_integrated;
 } IdmixLevels;
 typedef struct IdmixAnalyzer IdmixAnalyzer;
 IdmixAnalyzer *idmix_analyzer_new(double sample_rate);
@@ -31,6 +32,7 @@ void idmix_analyzer_set(IdmixAnalyzer *analyzer, const IdmixAnalyzerSettings *se
 void idmix_analyzer_process(IdmixAnalyzer *analyzer, const float *left, const float *right, size_t frames);
 void idmix_analyzer_read(const IdmixAnalyzer *analyzer, IdmixLevels *out);
 void idmix_analyzer_reset(IdmixAnalyzer *analyzer);
+void idmix_analyzer_reset_loudness(IdmixAnalyzer *analyzer);
 void idmix_analyzer_column(IdmixAnalyzer *analyzer, uint32_t channel, size_t fft_size, bool reassign,
                            double f_min, double f_max, float *out_db, size_t rows);
 

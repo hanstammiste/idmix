@@ -48,6 +48,13 @@ unsafe extern "C" fn idmix_analyzer_reset(analyzer: *mut Analyzer) {
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn idmix_analyzer_reset_loudness(analyzer: *mut Analyzer) {
+    if let Some(analyzer) = unsafe { analyzer.as_mut() } {
+        analyzer.reset_loudness();
+    }
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn idmix_analyzer_column(
     analyzer: *mut Analyzer, channel: u32, fft_size: usize, reassign: bool,
     f_min: f64, f_max: f64, out_db: *mut f32, rows: usize,

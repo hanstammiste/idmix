@@ -4,9 +4,12 @@
 
 The native Mac app is the main app and is published. Linux keeps the GTK app with its original design. Both have Check for Updates.
 
+idlyser measures momentary, short-term, and resettable integrated loudness in LUFS. Its peak meters measure sample peaks, not true peaks.
+
 ## Next
 
 - **Monitor knob lights (macOS):** make the lit slits behave like the real iD2's.
+- **idlyser true peak (macOS):** add inter-sample peak measurement in dBTP.
 - **README screenshots:** add native Mac screenshots (demo mode). The current ones show Linux only. Terminal screen capture is blocked by macOS, so the maintainer takes them.
 - **macOS (primary):** Verify native menus, appearance, fader gestures and keyboard controls in demo. With permission, verify preset recall, Mix A/B audition, Reference Level, direct output routing, sample rate and clock switching on hardware.
 - **Linux (maintenance):** Build and run the GTK app on Linux; fix build and runtime regressions. Check fractional scaling and pointer interactions using demo. No new GTK design pass is planned.

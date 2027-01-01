@@ -41,6 +41,9 @@ pub struct Levels {
     pub correlation: f32,
     pub bands: [f32; BANDS],
     pub band_peaks: [f32; BANDS],
+    pub lufs_momentary: f32,
+    pub lufs_short_term: f32,
+    pub lufs_integrated: f32,
 }
 
 fn db(power: f64) -> f32 {
@@ -209,6 +212,228 @@ impl Band {
     }
 }
 
+const LOUDNESS_OFFSET: f64 = 0.691;
+const ABSOLUTE_GATE: f64 = -70.0;
+const LONG_WINDOW: usize = 30;
+const LOUDNESS_CHUNKS: usize = LONG_WINDOW + 1;
+const MOMENTARY_CHUNKS: usize = 4;
+
+struct LoudnessFilter {
+    b: [f64; 3],
+    a: [f64; 2],
+    state: [Stereo; 2],
+}
+
+impl LoudnessFilter {
+    fn new(b: [f64; 3], a: [f64; 2]) -> Self {
+        Self {
+            b,
+            a,
+            state: [[0.0; 2]; 2],
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, input: Stereo) -> Stereo {
+        std::array::from_fn(|ch| {
+            let x = input[ch];
+            let y = self.b[0] * x + self.state[0][ch];
+            self.state[0][ch] = self.b[1] * x - self.a[0] * y + self.state[1][ch];
+            self.state[1][ch] = self.b[2] * x - self.a[1] * y;
+            y
+        })
+    }
+}
+
+fn k_weighting(rate: f64) -> [LoudnessFilter; 2] {
+    let coefficients = |frequency: f64, q: f64| {
+        let k = (std::f64::consts::PI * frequency / rate).tan();
+        let square = k * k;
+        let norm = 1.0 + k / q + square;
+        (
+            k / q,
+            square,
+            norm,
+            [2.0 * (square - 1.0) / norm, (1.0 - k / q + square) / norm],
+        )
+    };
+    // Bilinear transform of the BS.1770 shelf and RLB high-pass, as in libebur128.
+    let (kq, square, norm, a) = coefficients(1681.974450955533, 0.7071752369554196);
+    let high = 10.0_f64.powf(3.999843853973347 / 20.0);
+    let middle = high.powf(0.4996667741545416);
+    let shelf = LoudnessFilter::new(
+        [
+            (high + middle * kq + square) / norm,
+            2.0 * (square - high) / norm,
+            (high - middle * kq + square) / norm,
+        ],
+        a,
+    );
+    let (_, _, _, a) = coefficients(38.13547087602444, 0.5003270373238773);
+    [shelf, LoudnessFilter::new([1.0, -2.0, 1.0], a)]
+}
+
+fn lufs(power: f64) -> f64 {
+    10.0 * power.log10() - LOUDNESS_OFFSET
+}
+
+#[derive(Clone, Copy, Default)]
+struct LoudnessBin {
+    count: u64,
+    energy: f64,
+}
+
+impl LoudnessBin {
+    fn add(&mut self, energy: f64) {
+        self.count += 1;
+        self.energy += energy;
+    }
+
+    fn mean(self) -> f64 {
+        if self.count == 0 {
+            0.0
+        } else {
+            self.energy / self.count as f64
+        }
+    }
+}
+
+struct IntegratedLoudness {
+    bins: Vec<LoudnessBin>,
+    total: LoudnessBin,
+    highest: usize,
+    value: f32,
+    absolute_power: f64,
+}
+
+impl IntegratedLoudness {
+    fn new() -> Self {
+        Self {
+            // 0.1 LU through +800 LUFS, including headroom for compensated float PCM.
+            bins: vec![LoudnessBin::default(); 8701],
+            total: LoudnessBin::default(),
+            highest: 0,
+            value: FLOOR,
+            absolute_power: 10.0_f64.powf((ABSOLUTE_GATE + LOUDNESS_OFFSET) / 10.0),
+        }
+    }
+
+    fn index(&self, energy: f64) -> usize {
+        (((lufs(energy) - ABSOLUTE_GATE) * 10.0) as usize).min(self.bins.len() - 1)
+    }
+
+    fn add(&mut self, energy: f64) {
+        if energy <= self.absolute_power {
+            return;
+        }
+        let index = self.index(energy);
+        self.bins[index].add(energy);
+        self.total.add(energy);
+        self.highest = self.highest.max(index);
+        let gate = (self.total.mean() * 0.1).max(self.absolute_power);
+        let first = self.index(gate);
+        let mut gated = LoudnessBin::default();
+        for (i, bin) in self.bins[first..=self.highest].iter().enumerate() {
+            // shortcut: gate the boundary bin by its mean; use finer bins for more precision.
+            if i != 0 || bin.mean() > gate {
+                gated.count += bin.count;
+                gated.energy += bin.energy;
+            }
+        }
+        self.value = (lufs(gated.mean()) as f32).max(FLOOR);
+    }
+
+    fn reset(&mut self) {
+        self.bins[..=self.highest].fill(LoudnessBin::default());
+        self.total = LoudnessBin::default();
+        self.highest = 0;
+        self.value = FLOOR;
+    }
+}
+
+struct Loudness {
+    filters: [LoudnessFilter; 2],
+    hop: usize,
+    prefix: Vec<f64>,
+    chunk: usize,
+    completed: usize,
+    frames: usize,
+    partial: f64,
+    until_block: usize,
+    integrated: IntegratedLoudness,
+}
+
+impl Loudness {
+    fn new(rate: f64) -> Self {
+        let hop = ((rate / 10.0).round() as usize).clamp(1, MAX_WINDOW / LOUDNESS_CHUNKS);
+        Self {
+            filters: k_weighting(if rate > 0.0 { rate } else { 48_000.0 }),
+            hop,
+            prefix: vec![0.0; hop * LOUDNESS_CHUNKS],
+            chunk: 0,
+            completed: 0,
+            frames: 0,
+            partial: 0.0,
+            until_block: MOMENTARY_CHUNKS * hop,
+            integrated: IntegratedLoudness::new(),
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, input: Stereo) {
+        let [shelf, high_pass] = &mut self.filters;
+        let [left, right] = high_pass.process(shelf.process(input));
+        self.partial += left * left + right * right;
+        self.prefix[self.chunk * self.hop + self.frames] = self.partial;
+        self.frames += 1;
+        if self.frames == self.hop {
+            self.frames = 0;
+            self.partial = 0.0;
+            self.chunk = (self.chunk + 1) % LOUDNESS_CHUNKS;
+            self.completed = (self.completed + 1).min(LONG_WINDOW);
+        }
+        self.until_block -= 1;
+        if self.until_block == 0 {
+            self.integrated.add(self.mean(MOMENTARY_CHUNKS));
+            self.until_block = self.hop;
+        }
+    }
+
+    fn mean(&self, chunks: usize) -> f64 {
+        if self.completed < chunks {
+            return 0.0;
+        }
+        // Per-hop prefix sums give sample-accurate windows without long-running sum drift.
+        let mut energy = self.partial;
+        for age in 1..=chunks {
+            let start = (self.chunk + LOUDNESS_CHUNKS - age) % LOUDNESS_CHUNKS * self.hop;
+            let skip = if age == chunks && self.frames != 0 {
+                self.prefix[start + self.frames - 1]
+            } else {
+                0.0
+            };
+            energy += self.prefix[start + self.hop - 1] - skip;
+        }
+        energy / (chunks * self.hop) as f64
+    }
+
+    fn reset_integrated(&mut self) {
+        self.until_block = MOMENTARY_CHUNKS * self.hop;
+        self.integrated.reset();
+    }
+
+    fn reset(&mut self) {
+        for filter in &mut self.filters {
+            filter.state = [[0.0; 2]; 2];
+        }
+        self.chunk = 0;
+        self.completed = 0;
+        self.frames = 0;
+        self.partial = 0.0;
+        self.reset_integrated();
+    }
+}
+
 pub struct Analyzer {
     rate: f64,
     plus3: bool,
@@ -225,6 +450,7 @@ pub struct Analyzer {
     peak: Stereo,
     peak_hold: [Hold; 2],
     bands: Vec<Band>,
+    loudness: Loudness,
     spectrum: Vec<Complex>,
     derivative: Vec<Complex>,
     rows: Vec<f64>,
@@ -258,6 +484,7 @@ impl Analyzer {
             peak: [0.0; 2],
             peak_hold: Default::default(),
             bands,
+            loudness: Loudness::new(rate),
             spectrum: vec![Complex::default(); MAX_FFT],
             derivative: vec![Complex::default(); MAX_FFT],
             rows: Vec::new(),
@@ -344,6 +571,7 @@ impl Analyzer {
             // A sub-floor pilot keeps the recursive filter states out of denormal territory.
             let pilot = if self.frame & 2 == 0 { 1e-24 } else { -1e-24 };
             let input = input.map(|sample| sample + pilot);
+            self.loudness.process(input);
             for band in &mut self.bands {
                 band.process(
                     input,
@@ -367,6 +595,9 @@ impl Analyzer {
             correlation: self.corr.correlation(),
             bands: [FLOOR; BANDS],
             band_peaks: [FLOOR; BANDS],
+            lufs_momentary: (lufs(self.loudness.mean(MOMENTARY_CHUNKS)) as f32).max(FLOOR),
+            lufs_short_term: (lufs(self.loudness.mean(LONG_WINDOW)) as f32).max(FLOOR),
+            lufs_integrated: self.loudness.integrated.value,
         };
         for (i, band) in self.bands.iter().enumerate() {
             levels.bands[i] = db(band.power() * scale);
@@ -375,7 +606,12 @@ impl Analyzer {
         levels
     }
 
+    pub fn reset_loudness(&mut self) {
+        self.loudness.reset_integrated();
+    }
+
     pub fn reset(&mut self) {
+        self.loudness.reset();
         self.frame = 0;
         self.filled = 0;
         self.rms = Window::default();
@@ -581,6 +817,74 @@ mod tests {
         }
     }
 
+    fn loudness(levels: Levels) -> [f32; 3] {
+        [levels.lufs_momentary, levels.lufs_short_term, levels.lufs_integrated]
+    }
+
+    #[test]
+    fn loudness_reference_tone_and_window_lengths() {
+        for rate in [44_100, RATE, 96_000, 192_000] {
+            let mut analyzer = Analyzer::new(rate as f64);
+            let sine = tone(rate, rate * 3, 1000.0, 10.0_f64.powf(-23.0 / 20.0), 0.0);
+            let momentary = rate * 2 / 5;
+            analyzer.process(&sine[..momentary - 1], &sine[..momentary - 1]);
+            assert_eq!(loudness(analyzer.levels()), [FLOOR; 3]);
+            analyzer.process(&sine[momentary - 1..momentary], &sine[momentary - 1..momentary]);
+            let [m, s, i] = loudness(analyzer.levels());
+            close(m, -23.0, 0.1);
+            assert_eq!(s, FLOOR);
+            close(i, -23.0, 0.1);
+            analyzer.process(&sine[momentary..], &sine[momentary..]);
+            let calibrated = loudness(analyzer.levels());
+            for value in calibrated {
+                close(value, -23.0, 0.1);
+            }
+            analyzer.set(Settings {
+                rms_plus3: false,
+                release_db_per_second: 2.0,
+                ..Settings::default()
+            });
+            analyzer.process(&sine[..momentary], &sine[..momentary]);
+            for value in loudness(analyzer.levels()) {
+                close(value, -23.0, 0.1);
+            }
+        }
+    }
+
+    #[test]
+    fn integrated_gates_quiet_blocks_and_reset_preserves_live_windows() {
+        let mut analyzer = Analyzer::new(RATE as f64);
+        let signal = |db: f64| tone(RATE, RATE * 3 + 137, 1000.0, 10.0_f64.powf(db / 20.0), 0.0);
+        let silence = vec![0.0; RATE * 3];
+        analyzer.process(&silence, &silence);
+        assert_eq!(loudness(analyzer.levels()), [FLOOR; 3]);
+        let below_absolute = signal(-72.0);
+        analyzer.process(&below_absolute, &below_absolute);
+        let [m, s, i] = loudness(analyzer.levels());
+        close(m, -72.0, 0.1);
+        close(s, -72.0, 0.1);
+        assert_eq!(i, FLOOR);
+
+        analyzer.reset();
+        let loud = signal(-23.0);
+        let quiet = signal(-43.0);
+        analyzer.process(&loud, &loud);
+        analyzer.process(&quiet, &quiet);
+        let [m, s, i] = loudness(analyzer.levels());
+        close(m, -43.0, 0.1);
+        close(s, -43.0, 0.1);
+        // Three overlapping transition blocks mix the two sections; quiet-only blocks do not pass.
+        close(i, -23.22, 0.1);
+        analyzer.reset_loudness();
+        assert_eq!(loudness(analyzer.levels()), [m, s, FLOOR]);
+        let first_block = RATE * 2 / 5;
+        let continuation = &quiet[quiet.len() - first_block..];
+        analyzer.process(&continuation[..first_block - 1], &continuation[..first_block - 1]);
+        assert_eq!(analyzer.levels().lufs_integrated, FLOOR);
+        analyzer.process(&continuation[first_block - 1..], &continuation[first_block - 1..]);
+        close(analyzer.levels().lufs_integrated, -43.0, 0.1);
+    }
+
     #[test]
     fn stereo_correlation_and_silence_eviction() {
         let sine = tone(RATE, RATE / 2, 1000.0, 0.6, 0.0);
@@ -705,7 +1009,7 @@ mod tests {
 
     #[test]
     fn uneven_blocks_and_reset_preserve_stream_semantics() {
-        let left = tone(RATE, RATE + 517, 1234.0, 0.3, 0.0);
+        let left = tone(RATE, RATE * 3 + 517, 1234.0, 0.3, 0.0);
         let right = tone(RATE, left.len(), 1234.0, 0.4, 0.7);
         let mut one = Analyzer::new(RATE as f64);
         let mut many = Analyzer::new(RATE as f64);
@@ -722,6 +1026,7 @@ mod tests {
         assert_eq!(a.correlation, b.correlation);
         assert_eq!(a.bands, b.bands);
         assert_eq!(a.band_peaks, b.band_peaks);
+        assert_eq!(loudness(a), loudness(b));
         let mut a_column = [FLOOR; 256];
         let mut b_column = [FLOOR; 256];
         one.column(2, MAX_FFT, true, 20.0, 20_000.0, &mut a_column);
@@ -735,6 +1040,7 @@ mod tests {
         assert_eq!(b.correlation, 0.0);
         assert_eq!(b.bands, [FLOOR; BANDS]);
         assert_eq!(b.band_peaks, [FLOOR; BANDS]);
+        assert_eq!(loudness(b), [FLOOR; 3]);
         many.column(2, MAX_FFT, false, 20.0, 20_000.0, &mut b_column);
         assert_eq!(b_column, [FLOOR; 256]);
     }

@@ -121,7 +121,7 @@ struct AnalysisPhaseMeter: View {
     }
 }
 
-struct AnalysisTotalyser: View {
+struct AnalysisOverview: View {
     let session: AnalysisSession
     let presentation: AnalysisPresentation
 
@@ -136,12 +136,24 @@ struct AnalysisTotalyser: View {
             .frame(minHeight: 125)
             HStack(alignment: .top, spacing: 8) {
                 AnalysisVectorPlot(presentation: presentation, settings: AnalysisSettings(), ticker: ticker)
-                // The same figures as the bars above, then correlation with its own bar.
                 VStack(spacing: 5) {
                     HStack(spacing: 5) { number("Peak L", levels.peak_hold.0); number("Peak R", levels.peak_hold.1) }
                     HStack(spacing: 5) { number("RMS L", levels.rms.0); number("RMS R", levels.rms.1) }
-                    number("Stereo correlation", levels.correlation, db: false)
+                    number("Stereo correlation", levels.correlation, digits: 3, unit: "")
                     AnalysisPhaseMeter(presentation: presentation, correlation: levels.correlation, ticker: ticker)
+                    HStack {
+                        Text("Loudness (LUFS)").font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Reset") { session.resetLoudness() }
+                            .controlSize(.small)
+                            .help("Reset integrated loudness")
+                            .accessibilityLabel("Reset integrated loudness")
+                    }
+                    HStack(spacing: 5) {
+                        loudness("M", "Momentary loudness", levels.lufs_momentary)
+                        loudness("S", "Short-term loudness", levels.lufs_short_term)
+                        loudness("I", "Integrated loudness", levels.lufs_integrated)
+                    }
                     Spacer(minLength: 0)
                 }
                 .frame(width: Self.side)
@@ -152,10 +164,23 @@ struct AnalysisTotalyser: View {
 
     private static let side: CGFloat = 200
 
-    private func number(_ label: String, _ value: Float, db: Bool = true) -> some View {
+    private func loudness(_ label: String, _ name: String, _ value: Float) -> some View {
+        let available = value > -200
+        let display = available ? value.formatted(.number.precision(.fractionLength(1))) : "—"
+        return number(label, display: display)
+            .accessibilityLabel(name)
+            .accessibilityValue(available ? "\(display) LUFS" : "Unavailable")
+            .help(name)
+    }
+
+    private func number(_ label: String, _ value: Float, digits: Int = 2, unit: String = " dB") -> some View {
+        number(label, display: value.formatted(.number.precision(.fractionLength(digits))) + unit)
+    }
+
+    private func number(_ label: String, display: String) -> some View {
         VStack(spacing: 2) {
             Text(label).font(.caption).foregroundStyle(.secondary)
-            Text(value.formatted(.number.precision(.fractionLength(db ? 2 : 3))) + (db ? " dB" : ""))
+            Text(display)
                 .font(.system(.callout, design: .monospaced))
         }
         .frame(maxWidth: .infinity)
