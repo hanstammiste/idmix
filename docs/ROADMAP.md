@@ -4,13 +4,13 @@
 
 The native Mac app is published. Linux keeps its GTK design and aims for feature parity with macOS. Both have Check for Updates.
 
-idlyser measures momentary, short-term, and integrated loudness in LUFS, plus true peak per channel in dBTP. Reset clears integrated loudness and the true-peak maxima.
+The Output Meters window on both platforms includes idlyser, Vector Scope and Spectroscope. idlyser measures momentary, short-term and integrated loudness in LUFS, plus true peak per channel in dBTP. Reset clears integrated loudness and the true-peak maxima.
 
 ## Next
 
 - **Monitor knob lights (macOS):** make the lit slits behave like the real iD2's.
 - **macOS (primary):** Verify native menus, appearance, fader gestures and keyboard controls in demo. With permission, verify preset recall, Mix A/B audition, Reference Level, direct output routing, sample rate and clock switching on hardware.
-- **Linux analysis parity:** Port idlyser, Vector Scope and Spectroscope. Use the existing shared analysis logic, with Linux system audio capture and the same no-recording behavior. Check fractional scaling and pointer interactions in demo.
+- **Linux live analysis:** Verify the iD2's Pro Audio channel mapping for both input pairs, the native rate and Loopback monitor-level compensation on hardware. Check both USB reconnect and sample-rate changes in a session where interrupting audio is safe.
 - **Shared device work:** Find a safe readback for the initial SMART arming state. Verify adjustable HPF and visual EQ changes on hardware. Check whether analogue mixer mute should also update the hardware input mute.
 
 ## Protocol questions

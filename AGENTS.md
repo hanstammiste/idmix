@@ -1,6 +1,6 @@
 # Maintainer guide
 
-idmix controls the Audient iD2 MK3. Keep the SwiftUI macOS and GTK4/libadwaita Linux apps at feature parity while retaining their native designs. Both use `crates/idmix-core` for device access, session safety, mixer/EQ and state.
+idmix controls the Audient iD2 MK3. Keep the GTK4/libadwaita Linux app at feature parity with the SwiftUI macOS app while retaining each platform's native design. Both use `crates/idmix-core` for device access, session safety, mixer/EQ, analysis and state.
 
 - Planning and open issues: `docs/ROADMAP.md`; feature gaps: `docs/PARITY.md`.
 - Keep these notes and the roadmap current; they are the project's memory. `scripts/shell/` is sourced by the maintainer's shell setup: do not delete it.
@@ -19,7 +19,7 @@ idmix controls the Audient iD2 MK3. Keep the SwiftUI macOS and GTK4/libadwaita L
 
 ## Build and test
 
-- Root Cargo workspace: shared Rust core and Linux GTK app. With the GTK development dependencies from the README available, run `cargo build`, `cargo clippy --all-targets -- -D warnings` and `cargo test` from the root. GTK stays buildable for workspace checks on macOS, but is not shipped there. For core-only checks without GTK dependencies, select `-p idmix-core`.
+- Root Cargo workspace: shared Rust core and Linux GTK app. With the development dependencies in [docs/LINUX.md](docs/LINUX.md), run `cargo build`, `cargo clippy --all-targets -- -D warnings` and `cargo test` from the root. GTK stays buildable for workspace checks on macOS, but is not shipped there. For core-only checks without GTK dependencies, select `-p idmix-core`.
 - Linux app: `sh platform/linux/install.sh` installs for the current user; `./target/debug/idmix --demo` exercises a dev build without a device.
 - macOS Rust bridge: a separate Cargo workspace in `platform/macos/bridge`. Run `cargo clippy --all-targets -- -D warnings` and `cargo test` there too.
 - Native macOS app: `sh platform/macos/install.sh` builds and installs `~/Applications/idmix.app`; use its **Try Demo** button or pass `--demo` to its executable. See README for the macOS and toolchain requirements. The optional `--writes` belongs to the installer, not the app.

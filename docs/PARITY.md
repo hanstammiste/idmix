@@ -11,13 +11,14 @@ The macOS and Linux apps aim for feature parity while fitting their own desktops
 | Presets | Named mixer Save/Open and overwrite confirmation. Recall preserves listening levels, monitor/output mutes, Dim, 48V and speaker selection and does not newly route a physical output directly from Host playback. |
 | Monitoring and routing | Dim amount, mono and mid/side, talkback source, ALT speakers, reference level adjustment and engagement, separate physical output L/R, direct Host 1+2 to headphones, and paired Loopback routing. |
 | Meters and signal map | Detachable output meters, monitor peak readout, selectable 12-second level history, meter thresholds and colours, and a signal map that opens the corresponding Console control. |
+| Analysis | idlyser, Vector Scope and Spectroscope; Loopback or Mic input, undo monitor level, dropped samples and OVR counters, loudness reset, note cursor, and compatible analysis settings presets. |
 | Input processing | Gain and trim, hold-to-enable 48V, HMX/LIFT and impedance, HPF, polarity and variable phase, visual EQ, compressor, FX order and Record FX. |
 | SmartGain | Input selection, target and timing, start/stop, run and result display and undo. |
 | Device and app settings | Optical mode, sample rate, clock source, FN assignment, front-panel meter and volume recall, light/dark/system appearance and navigation labels. |
 
 ## Platform differences
 
-- **Analysis:** idlyser, Vector Scope and Spectroscope are still macOS-only. The ordinary output meters and level history are available on Linux.
+- **Analysis capture:** macOS uses Core Audio with microphone permission. Linux uses PipeWire and requires the iD2's Pro Audio profile to select the numbered input pair. Linux reports gaps of unknown size separately rather than counting them as one missing sample. Neither app records or sends audio. Linux live capture on an iD2 is not yet hardware-verified.
 - **Interaction and appearance:** Fine adjustment is Option-scroll on macOS and Alt-scroll on Linux. GTK also has click-to-jump and wheel preferences. Native window chrome, desktop glass and the look of the monitor level control are platform-specific.
 - **Sample rate and clock:** macOS uses CoreAudio; Linux uses PipeWire and ALSA.
 - **Demo presets:** Linux lets you try Save and Open in memory. They disappear when the demo closes and do not read or write your presets.
