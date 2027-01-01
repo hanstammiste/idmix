@@ -32,6 +32,8 @@ sudo udevadm trigger --action=change --subsystem-match=usb --attr-match=idVendor
 sh platform/linux/install.sh
 ```
 
+To update, choose **Check for Updates…** in the app menu (it uses `curl`), then `git pull` and run the installer again.
+
 The udev rule allows access to the iD2. The installer adds an app-menu entry and installs `~/.local/bin/idmix`.
 
 ### Enable changes or try the demo

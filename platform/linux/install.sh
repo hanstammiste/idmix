@@ -3,7 +3,8 @@
 # Pass --writes to launch it with changes sent to the device (otherwise it starts read-only).
 set -e
 cd "$(dirname "$0")/../.."
-cargo build --release
+# What "Check for Updates" compares with GitHub.
+IDMIX_COMMIT=$(git rev-parse HEAD 2>/dev/null || true) cargo build --release
 install -Dm755 target/release/idmix "$HOME/.local/bin/idmix"
 install -Dm644 data/io.github.idmix.svg "$HOME/.local/share/icons/hicolor/scalable/apps/io.github.idmix.svg"
 app="$HOME/.local/share/applications/io.github.idmix.desktop"

@@ -35,6 +35,13 @@ pub(crate) fn header(ui: &Rc<Ui>, stack: &adw::ViewStack, switcher: &gtk::Box) -
             .build().present(parent.as_ref());
     });
     menu_content.append(&about);
+    let updates = gtk::Button::with_label("Check for Updates…");
+    let pop = menu.clone();
+    updates.connect_clicked(move |button| {
+        pop.popdown();
+        crate::updates::check(button.root().and_downcast::<gtk::Window>());
+    });
+    menu_content.append(&updates);
     let quit = gtk::Button::with_label("Quit");
     quit.set_action_name(Some("app.quit"));
     menu_content.append(&quit);

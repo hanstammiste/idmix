@@ -21,6 +21,7 @@ mod font;
 mod settings;
 mod smartgain_ui;
 mod ui;
+mod updates;
 mod widgets;
 
 use std::cell::{Cell, RefCell};
