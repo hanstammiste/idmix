@@ -128,25 +128,26 @@ struct AnalysisTotalyser: View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
                 AnalysisBarPlot(presentation: presentation, ticker: ticker, rate: session.rate)
-                AnalysisBarPlot(presentation: presentation, ticker: ticker, rate: nil).frame(width: 149)
+                AnalysisBarPlot(presentation: presentation, ticker: ticker, rate: nil).frame(width: Self.side)
             }
             .frame(minHeight: 125)
-            HStack(spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
                 AnalysisVectorPlot(presentation: presentation, settings: AnalysisSettings(), ticker: ticker)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Stereo correlation").font(.caption).foregroundStyle(.secondary)
+                // The same figures as the bars above, then correlation with its own bar.
+                VStack(spacing: 5) {
+                    HStack(spacing: 5) { number("Peak L", levels.peak_hold.0); number("Peak R", levels.peak_hold.1) }
+                    HStack(spacing: 5) { number("RMS L", levels.rms.0); number("RMS R", levels.rms.1) }
+                    number("Stereo correlation", levels.correlation, db: false)
                     AnalysisPhaseMeter(presentation: presentation, correlation: levels.correlation, ticker: ticker)
+                    Spacer(minLength: 0)
                 }
-                .frame(maxWidth: 220)
+                .frame(width: Self.side)
             }
-            .frame(minHeight: 105, idealHeight: 130)
-            HStack(spacing: 5) {
-                number("Peak L", levels.peak_hold.0); number("Peak R", levels.peak_hold.1)
-                number("RMS L", levels.rms.0); number("RMS R", levels.rms.1)
-                number("Correlation", levels.correlation, db: false)
-            }
+            .frame(minHeight: 150)
         }
     }
+
+    private static let side: CGFloat = 200
 
     private func number(_ label: String, _ value: Float, db: Bool = true) -> some View {
         VStack(spacing: 2) {

@@ -321,8 +321,8 @@ private final class AnalysisMeasurement {
     }
 
     private func clipping(_ value: Float, _ run: inout Int, _ total: inout UInt64) {
-        // The iD2 presents signed 24-bit PCM; the most positive code is 1 − 2⁻²³.
-        let full: Float = configuration.gain == 1 ? 1 - 1.0 / 8_388_608 : 0.999
+        // As DigiCheck counts it: 0x7FFF00 and up, so full-scale 16-bit material registers too.
+        let full: Float = configuration.gain == 1 ? Float(0x7FFF00) / 8_388_608 : 0.999
         if value >= full || value <= -full {
             if run < 3 {
                 run += 1
